@@ -1,0 +1,21 @@
+"""Read-only runtime prerequisites; does not install, start, snapshot or provision."""
+import importlib,json,shutil,subprocess
+from pathlib import Path
+
+def inspect(c):
+ from nas_storage import verify
+ from nas_pg_backup import details
+ verify(c)
+ for executable in ('btrfs','systemd-run','systemctl','ionice','nice'):
+  if not shutil.which(executable):raise RuntimeError('Missing native backup prerequisite: '+executable)
+ for package in ('cryptography.hazmat.primitives.ciphers.aead','psycopg2.extras'):importlib.import_module(package)
+ controllers=set(Path('/sys/fs/cgroup/cgroup.controllers').read_text().split())
+ if not {'cpu','io','memory'}<=controllers:raise RuntimeError('Native backup requires cgroup v2 CPU, I/O and memory controls')
+ nested=subprocess.check_output(['btrfs','subvolume','list','-o',c['data']],text=True)
+ if nested.strip():raise RuntimeError('Nested data subvolumes require an explicit backup resource adapter')
+ info=details(c)
+ if not 140000<=int(info['version'])<150000:raise RuntimeError('Physical recovery adapter is currently validated for PostgreSQL 14 only')
+ data_free=shutil.disk_usage(c['data']).free;internal_free=shutil.disk_usage(Path(c['image']).parent).free
+ if data_free<c['critical_outer_free']+4*1024**3:raise RuntimeError('Insufficient data-volume checkpoint safety reserve')
+ if internal_free<c.get('critical_image_outer_free',c['critical_outer_free'])+256*1024**2:raise RuntimeError('Insufficient internal-volume online-base safety reserve')
+ return {'state':'ready_for_preparation','read_only':True,'filesystem':c['data_storage']['driver'],'postgres_major':14,'resource_controls':['cpu','memory','io'],'data_free':data_free,'internal_free':internal_free,'business_restart':False}

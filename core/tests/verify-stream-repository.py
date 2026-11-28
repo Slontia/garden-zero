@@ -102,6 +102,33 @@ class Tests(unittest.TestCase):
    one.begin(A,{'repository':1});two.begin(A,{'repository':2});one.acknowledged(A,0,b'first');two.acknowledged(A,0,b'second');one.finish(A)
    self.assertIsNone(one.chunk(A,0));self.assertEqual(two.chunk(A,0)[0],6)
   finally:one.close();two.close()
+ def test_initial_owner_interruption_repairs_only_owned_prefix(self):
+  from nas_stream import new_root,encode
+  owner=new_root(PASSWORD);store=Store();store.objects['repository.json']=encode(owner)[:140]
+  repo=Repository(store,PASSWORD,expected=owner['id'],initialize=True,initial_root=owner)
+  self.assertEqual(repo.id,owner['id']);self.assertEqual(store.objects['repository.json'],encode(owner))
+ def test_tiny_or_foreign_initial_owner_is_never_overwritten(self):
+  from nas_stream import new_root,encode
+  owner=new_root(PASSWORD)
+  for raw in [b'{',b'foreign'*30,encode(new_root(PASSWORD))[:140]]:
+   store=Store();store.objects['repository.json']=raw
+   with self.assertRaises(IntegrityError):Repository(store,PASSWORD,expected=owner['id'],initialize=True,initial_root=owner)
+   self.assertEqual(store.objects['repository.json'],raw)
+ def test_ready_repository_never_repairs_owner_from_stale_intent(self):
+  from nas_stream import new_root
+  owner=new_root(PASSWORD)
+  with self.assertRaises(IntegrityError):Repository(self.store,PASSWORD,expected=owner['id'],initial_root=owner)
+ def test_compressed_chunks_restore_with_bounded_inflation(self):
+  payload=b'zero-page'*10000
+  self.upload(payload=payload);self.assertEqual(self.restored(),payload)
+  sealed=self.repo.codec.seal('fixture/compressed',payload);self.assertEqual(sealed[:4],b'GNZ2');self.assertLess(len(sealed),len(payload)//10)
+  with self.assertRaises(IntegrityError):self.repo.codec.open('fixture/compressed',sealed,1024)
+  with self.assertRaises(IntegrityError):self.repo.codec.open('fixture/compressed',b'GNZ1'+sealed[4:],len(payload))
+ def test_legacy_repository_remains_uncompressed_and_readable(self):
+  from nas_stream import new_root,Codec
+  root=new_root(PASSWORD);root.pop('proof');root['format']='garden-zero-stream-v1';root['proof']=Codec(PASSWORD,root).proof
+  codec=Codec(PASSWORD,root);payload=b'legacy-data'*1000;sealed=codec.seal('fixture/old',payload)
+  self.assertEqual(sealed[:4],b'GNZ1');self.assertEqual(codec.open('fixture/old',sealed,len(payload)),payload)
  def test_reads_are_bounded(self):
   self.upload();self.store.objects['chunks/'+A+'/0']=b'x'*1000
   with self.assertRaisesRegex(IntegrityError,'budget'):self.restored()

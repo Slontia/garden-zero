@@ -71,6 +71,25 @@ try:
   results.append({'snapshot_old_blocks':usage['old_bytes'],'files':count+1,'baseline_bytes':full['bytes'],'increment_bytes':increment['bytes'],'increment_seconds':elapsed,'baseline_restore_and_resume':'PASS','increment_restore_and_deletion':'PASS','prior_version_preserved':True});print(json.dumps(results[-1]),flush=True)
   # Reset fixture-only names needed by the next fixed-delta round.
   (live/'new.txt').unlink();(live/'renamed.txt').rename(live/'d11/f000011.txt');(live/'d10/f000010.txt').write_bytes(b'restored fixture')
+ # Match the actual worker's RO bind of active data while its checkpoint
+ # destination remains RW; cloning must work without widening source writes.
+ run(['mount','--bind',live,live]);mounts.append(live)
+ try:
+  run(['mount','-o','remount,bind,ro',live]);probe=secrets.token_hex(16);proof=snapshots.create(probe,qgroup=budget.group);snapshots.discard(probe,proof['snapshot_uuid'])
+ finally:run(['umount',live]);mounts.remove(live)
+ from nas_stream_restore import restore_files
+ from nas_stream import IntegrityError
+ for received in target.iterdir():
+  assert received.name.startswith('s-') and repo.manifest(received.name[2:])['resource']=='data'
+  run(['btrfs','subvolume','delete',received])
+ recovered=restore_files(repo,second,target,source_filesystem=uuid)
+ assert recovered['chain_length']==2
+ assert files(Path(recovered['directory'])/recovered['snapshot'])==files(snapshots.path(second))
+ assert (Path(recovered['directory'])/'READY.json').is_file()
+ try:restore_files(repo,second,target,source_filesystem=uuid)
+ except IntegrityError:pass
+ else:raise AssertionError('Nonempty recovery target was accepted')
+ results.append({'readonly_source_snapshot':'PASS','guarded_parent_chain_restore':'PASS','nonempty_target_preserved':True})
  assert abs(results[0]['increment_bytes']-results[1]['increment_bytes'])<4096
  outcome={'state':'PASS','results':results,'scope':'Two new tmpfs regular-file images; encrypted paged object fixture, interrupted baseline regenerated/resumed, independent receive, no production files/cloud accessed'}
 except BaseException as e:outcome={'state':'FAIL','error':str(e),'results':results};raise

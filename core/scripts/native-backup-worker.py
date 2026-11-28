@@ -22,35 +22,40 @@ def main():
  specfile=Path(c['host'])/'state/native-jobs'/(ident+'.json')
  if specfile.is_symlink() or specfile.stat().st_size>16384:raise RuntimeError('Invalid native task specification')
  spec=json.loads(specfile.read_text());assert spec['id']==ident and 1<=len(spec['accounts'])<=64
- row=handoff(c,ident);job={'pid':row['pid'],'process_start':row['process_start']};failures=[]
- for account in metadata(c)['accounts']:
-  if account['id'] in spec['accounts']:update_account(c,account['id'],backup_job=job)
- record={'state':'running','engine':'btrfs-v1','started':datetime.datetime.now(datetime.timezone.utc).isoformat()}
- statuspath=Path(c['host'])/'state/cloud-backup.json';save(statuspath,record)
+ row=handoff(c,ident)
+ run_job(c,spec,row,specfile=specfile,manager_factory=Manager)
+
+def run_job(c,spec,row,*,specfile,manager_factory=Manager):
+ from nas_backup_control import read,Interrupted
+ job={'pid':row['pid'],'process_start':row['process_start'],'task':row['id']};failures=[]
+ statuspath=Path(c['host'])/'state/cloud-backup.json'
+ previous=read(statuspath,{})
+ record={**previous,'task':row['id'],'state':'running','engine':'btrfs-v1','started':datetime.datetime.now(datetime.timezone.utc).isoformat(),'finished':None}
  try:
   with operation(c,'cloud',row):
+   for account in metadata(c)['accounts']:
+    if account['id'] in spec['accounts']:update_account(c,account['id'],backup_job=job)
+   save(statuspath,record)
    while True:
     check()
     try:lifecycle=lock(shared=True);lifecycle.__enter__();break
     except RuntimeError:time.sleep(.25)
    try:
-    manager=Manager(c)
+    manager=manager_factory(c)
     for ident in spec['accounts']:
      check();account=next((a for a in metadata(c)['accounts'] if a['id']==ident),None)
      if account is None:continue
      try:manager.backup(account)
      except Exception as error:
-      from nas_backup_control import Interrupted
       if isinstance(error,Interrupted):raise
       failures.append(ident);audit(c,'native-backup-failed',{'account':ident,'error':str(error)})
     if failures:raise RuntimeError('部分网盘备份未完成，既有恢复点保留；后台将重试')
    finally:lifecycle.__exit__(None,None,None)
-  record.update(state='success',last_success=datetime.datetime.now(datetime.timezone.utc).isoformat())
+  record.update(state='success',error=None,last_error=None,last_success=datetime.datetime.now(datetime.timezone.utc).isoformat())
  except BaseException as error:
-  from nas_backup_control import Interrupted
-  state='interrupted' if isinstance(error,Interrupted) else 'failed';record.update(state=state,error=str(error))
+  state='interrupted' if isinstance(error,Interrupted) else 'failed';record.update(state=state,error=str(error),last_error=str(error))
   for account in metadata(c)['accounts']:
-   if account['id'] in spec['accounts'] and account.get('backup',{}).get('state')=='running':update_account(c,account['id'],backup={**account['backup'],'state':state,'error':str(error),'finished':datetime.datetime.now(datetime.timezone.utc).isoformat()})
+   if account['id'] in spec['accounts'] and account.get('backup',{}).get('state')=='running':update_account(c,account['id'],backup={**account['backup'],'state':state,'error':str(error),'last_error':str(error),'finished':datetime.datetime.now(datetime.timezone.utc).isoformat()})
   raise
  finally:
   record['finished']=datetime.datetime.now(datetime.timezone.utc).isoformat();save(statuspath,record);specfile.unlink(missing_ok=True)

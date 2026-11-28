@@ -29,6 +29,7 @@ def maintain(c):
   # A launch may have acquired the shared lifecycle lock concurrently. The
   # persisted drop flag makes its guard fail; wait for its operation to leave.
   if status(c)['operation'].get('state') in ('running','cancelling'):return
+  manager.reconcile_creations()
   release(manager)
   audit(c,'native-checkpoints-reclaimed',{'cloud_history_deleted':False})
 

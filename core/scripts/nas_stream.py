@@ -4,7 +4,7 @@ Transport deliberately has no provider knowledge. No file-tree or history listin
 is required after repository initialization. Restore validates every object before
 returning plaintext; callers must receive into an isolated, unpublished target.
 """
-import base64,datetime,hashlib,hmac,json,os,re,secrets,sqlite3
+import base64,datetime,hashlib,hmac,json,os,re,secrets,sqlite3,zlib
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -32,7 +32,8 @@ def path(value):
 class Codec:
  def __init__(self,password,root):
   identifier(root['id'])
-  if root.get('format')!='garden-zero-stream-v1':raise IntegrityError('Unsupported repository format')
+  if root.get('format') not in ('garden-zero-stream-v1','garden-zero-stream-v2'):raise IntegrityError('Unsupported repository format')
+  self.compression=root['format']=='garden-zero-stream-v2'
   salt=base64.b64decode(root['salt'],validate=True)
   if len(salt)!=32 or len(password)<32:raise IntegrityError('Invalid repository key material')
   key=hashlib.scrypt(password,salt=salt,n=32768,r=8,p=1,dklen=32,maxmem=128*1024**2)
@@ -41,11 +42,25 @@ class Codec:
   if root.get('proof') and not hmac.compare_digest(root['proof'],proof):raise IntegrityError('Repository password/ownership mismatch')
   self.proof=proof
  def seal(self,name,data):
-  nonce=secrets.token_bytes(12);return MAGIC+nonce+AESGCM(self.key).encrypt(nonce,data,encode([self.repo,path(name)]))
+  nonce=secrets.token_bytes(12);magic=MAGIC;aad=encode([self.repo,path(name)])
+  if self.compression and len(data)>=4096:
+   compressed=zlib.compress(data,level=3)
+   if len(compressed)+64<len(data):data=compressed;magic=b'GNZ2';aad=encode([self.repo,path(name),'zlib-v1'])
+  return magic+nonce+AESGCM(self.key).encrypt(nonce,data,aad)
  def open(self,name,data,limit):
-  if len(data)>limit+32 or len(data)<32 or data[:4]!=MAGIC:raise IntegrityError('Invalid encrypted object size/format')
-  try:return AESGCM(self.key).decrypt(data[4:16],data[16:],encode([self.repo,path(name)]))
+  if len(data)>limit+32 or len(data)<32 or data[:4] not in (MAGIC,b'GNZ2'):raise IntegrityError('Invalid encrypted object size/format')
+  compressed=data[:4]==b'GNZ2'
+  if compressed and not self.compression:raise IntegrityError('Compressed object not allowed by repository format')
+  aad=encode([self.repo,path(name),'zlib-v1']) if compressed else encode([self.repo,path(name)])
+  try:plain=AESGCM(self.key).decrypt(data[4:16],data[16:],aad)
   except Exception:raise IntegrityError('Encrypted object authentication failed') from None
+  if compressed:
+   try:
+    inflater=zlib.decompressobj();plain=inflater.decompress(plain,limit+1)
+    if len(plain)>limit or not inflater.eof or inflater.unconsumed_tail or inflater.unused_data:raise ValueError('Invalid decompression budget/stream')
+   except (ValueError,zlib.error):raise IntegrityError('Compressed object exceeds its budget or is incomplete') from None
+  if len(plain)>limit:raise IntegrityError('Decrypted object exceeds its read budget')
+  return plain
 
 class Journal:
  """Only in-flight chunk metadata; fixed database ceiling, never payload caching."""
@@ -84,14 +99,30 @@ class Journal:
   with self.db:self.db.execute('DELETE FROM chunk WHERE job=?',(ident,));self.db.execute('DELETE FROM job WHERE id=?',(ident,))
  def close(self):self.db.close()
 
+def new_root(password,ident=None):
+ root={'format':'garden-zero-stream-v2','id':identifier(ident) if ident else secrets.token_hex(16),'salt':base64.b64encode(secrets.token_bytes(32)).decode()}
+ root['proof']=Codec(password,root).proof;return root
+
 class Repository:
- def __init__(self,store,password,expected=None,initialize=False):
+ def __init__(self,store,password,expected=None,initialize=False,initial_root=None):
   self.store=store
-  try:root=json.loads(store.get('repository.json',METADATA))
+  candidate=None
+  if initial_root is not None:
+   if not initialize or not expected or initial_root.get('id')!=expected or not initial_root.get('proof'):raise IntegrityError('Invalid durable repository initialization intent')
+   Codec(password,initial_root);candidate=encode(initial_root)
+  try:
+   raw=store.get('repository.json',METADATA)
+   try:root=json.loads(raw)
+   except ValueError:
+    # Repair only a sufficiently identifying exact prefix of this NAS's
+    # durable initial owner record. Empty/tiny or foreign files stay untouched.
+    if candidate is None or len(raw)<128 or not candidate.startswith(raw):raise IntegrityError('Damaged repository owner; refusing unknown initialization repair') from None
+    store.put('repository.json',candidate)
+    if store.get('repository.json',METADATA)!=candidate:raise IntegrityError('Repository owner repair round-trip failed')
+    root=initial_root
   except Missing:
    if not initialize or not store.empty():raise IntegrityError('Unknown nonempty or missing repository; refusing initialization') from None
-   root={'format':'garden-zero-stream-v1','id':expected or secrets.token_hex(16),'salt':base64.b64encode(secrets.token_bytes(32)).decode()}
-   codec=Codec(password,root);root['proof']=codec.proof
+   root=initial_root or new_root(password,expected)
    store.put('repository.json',encode(root))
    if store.get('repository.json',METADATA)!=encode(root):raise IntegrityError('Repository initialization round-trip failed')
   if expected and root['id']!=expected:raise IntegrityError('Remote repository identity changed')
@@ -178,7 +209,11 @@ class Repository:
   pointer={'repository':self.id,'resource':value['resource'],'sequence':value['sequence'],'commit':value['id'],'sha256':digest(encode(value))}
   self.put('heads/'+value['resource']+'/'+str(value['sequence']%2),encode(pointer))
  def restore(self,ident,write,check=lambda:None):
-  m=self.manifest(ident);rolling=hashlib.sha256();size=0;count=0
+  manifest=self.manifest(ident)
+  for block in self.restore_blocks(manifest,check=check):write(block)
+  return manifest
+ def restore_blocks(self,m,check=lambda:None):
+  ident=identifier(m['id']);rolling=hashlib.sha256();size=0;count=0
   if not 1<=len(m['pages'])<=MAX_PAGES:raise IntegrityError('Invalid manifest page count')
   for index,page in enumerate(m['pages']):
    check();name='pages/'+ident+'/'+str(index)
@@ -192,9 +227,8 @@ class Repository:
     if row['n']!=count or not 1<=row['size']<=CHUNK:raise IntegrityError('Invalid chunk sequence/size')
     data=self.get('chunks/'+ident+'/'+str(count),row['size'])
     if len(data)!=row['size'] or digest(data)!=row['sha256']:raise IntegrityError('Chunk hash mismatch')
-    write(data);rolling.update(data);size+=len(data);count+=1
+    rolling.update(data);size+=len(data);count+=1;yield data
   if size!=m['bytes'] or count!=m['chunks'] or rolling.hexdigest()!=m['sha256']:raise IntegrityError('Complete stream hash mismatch')
-  return m
 
 # Callers choose explicit immutable commit IDs for restore. Native snapshots or
 # database recovery are received into isolated targets by their resource adapter.

@@ -252,10 +252,15 @@ def serve():
     from nas_cloud import automatic_accounts, start_backup, account_lock, maintain_accounts
     from nas_recovery import enabled
     from nas_backup_control import read as control_read, save as control_save, status as control_status
+    orphan_checked=False
     while True:
         c=None
         try:
-            c=cfg();now=time.time();path=Path(c['host'])/'state/cloud-online-auto.json'
+            c=cfg()
+            if not orphan_checked:
+                from nas_native_cleanup import cleanup
+                cleanup(c);orphan_checked=True
+            now=time.time();path=Path(c['host'])/'state/cloud-online-auto.json'
             from nas_native_config import enabled as native_enabled
             native=native_enabled(c)
             if native:

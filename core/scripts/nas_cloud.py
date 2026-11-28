@@ -10,6 +10,8 @@ from pathlib import Path
 DOCKER = ['/usr/bin/docker', '--host', 'unix:///var/run/docker.sock']
 BROKER = 'https://api.oplist.org.cn'
 BRIDGE = 'http://127.0.0.1:5244'
+EVENT_LIMIT=4*1024**2
+EVENT_ARCHIVES=2
 PROVIDERS = {'aliyun': {'name': '阿里云盘', 'driver': 'AliyundriveOpen'}}
 
 def save(path, value):
@@ -85,8 +87,11 @@ def start_verification(c,ident,*,diagnostic=False):
                     check()
                     try:fcntl.flock(lifecycle,(fcntl.LOCK_SH if c.get('cloud_backup_engine')=='btrfs-v1' else fcntl.LOCK_EX)|fcntl.LOCK_NB);break
                     except BlockingIOError:time.sleep(.25)
-                with account_lock(c):
-                    (diagnose if diagnostic else verify)(c,ident)
+                if c.get('cloud_backup_engine')=='btrfs-v1':
+                    verify_native(c,ident,diagnostic=diagnostic)
+                else:
+                    with account_lock(c):
+                        (diagnose if diagnostic else verify)(c,ident)
         except BaseException:
             with account_lock(c,blocking=True):
                 current=metadata(c);item=next((a for a in current['accounts'] if a['id']==ident),None)
@@ -106,23 +111,14 @@ def health_problem(error):
 
 def diagnose(c,ident):
     """Read-only connection/identity check after failures; never initializes or repairs."""
+    from nas_native_config import enabled as native_enabled
+    if native_enabled(c):return verify_native(c,ident,diagnostic=True)
     value=metadata(c);account=next(a for a in value['accounts'] if a['id']==ident)
     try:
         remote_listing(c,account['mount'])
-        from nas_native_config import enabled as native_enabled
-        if native_enabled(c):
-            from nas_native import password
-            from nas_objects import RcloneStore
-            from nas_stream import Repository
-            registration=account.get('native_repository')
-            if not registration or registration.get('state')!='ready':raise RuntimeError('新备份仓库尚未完成首次验证')
-            with RcloneStore(c,account) as store:
-                repository=Repository(store,password(c),expected=registration['id'])
-                for resource in ('data','database','configuration'):repository.head(resource)
-        else:
-            configuration=json.loads(command(c,['restic','-r','rclone:'+ident+':repository','cat','config']))
-            if not account.get('repository_id') or configuration.get('id')!=account['repository_id']:
-                raise RuntimeError('远端仓库身份不匹配，已停止自动备份，请检查网盘中的备份目录')
+        configuration=json.loads(command(c,['restic','-r','rclone:'+ident+':repository','cat','config']))
+        if not account.get('repository_id') or configuration.get('id')!=account['repository_id']:
+            raise RuntimeError('远端仓库身份不匹配，已停止自动备份，请检查网盘中的备份目录')
         account.update(state='ready',error=None,health=None,verified_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),next_verify_after=0)
         event(c,'diagnosis-success',ident)
     except Exception as error:
@@ -132,10 +128,13 @@ def diagnose(c,ident):
 
 def maintain_accounts(c):
     """Recover failed/interrupted verification without a manual verification button."""
+    from nas_backup_control import status as backup_status
+    active=backup_status(c)['operation']
+    if active.get('kind')=='cloud' and active.get('state') in ('running','cancelling'):return
     with account_lock(c):
         for account in metadata(c)['accounts']:
             stale=account['state'] in ('verifying','initializing') and not verification_alive(account)
-            if (account['state']=='failed' or stale) and time.time()>=account.get('next_verify_after',0):
+            if (account['state']=='failed' or stale or account.get('diagnosis_required')) and time.time()>=account.get('next_verify_after',0):
                 if account.get('backup',{}).get('state')=='running' and process_alive(account.get('backup_job')):continue
                 start_verification(c,account['id'],diagnostic=bool(account.get('native_repository',{}).get('state')=='ready' if c.get('cloud_backup_engine')=='btrfs-v1' else account.get('repository_id')))
                 break  # Keep connection diagnostics serialized and bounded.
@@ -172,9 +171,21 @@ def event(c,operation,ident=None,**detail):
     line=clean_log(json.dumps(record,ensure_ascii=False))
     line=re.sub(r'Bearer\s+[A-Za-z0-9._~-]+','Bearer [redacted]',line,flags=re.I)
     line=re.sub(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+','[redacted-token]',line)
-    fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
-    with os.fdopen(fd,'a') as stream:
-        fcntl.flock(stream,fcntl.LOCK_EX);stream.write(line+'\n')
+    payload=(line+'\n').encode()
+    if len(payload)>65536:
+        payload=(json.dumps({'time':record['time'],'operation':operation,'account':ident,'detail_truncated':True,'diagnostic':line.encode()[:32768].decode(errors='ignore')},ensure_ascii=False)+'\n').encode()
+    guard=path.with_name('.cloud-events.lock')
+    lockfd=os.open(guard,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    with os.fdopen(lockfd,'a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if any(candidate.is_symlink() for candidate in [path]+[path.with_name(path.name+'.'+str(i)) for i in range(1,EVENT_ARCHIVES+1)]):raise RuntimeError('Linked cloud diagnostic log refused')
+        if path.exists() and path.stat().st_size+len(payload)>EVENT_LIMIT:
+            for i in range(EVENT_ARCHIVES-1,0,-1):
+                source=path.with_name(path.name+'.'+str(i))
+                if source.exists():os.replace(source,path.with_name(path.name+'.'+str(i+1)))
+            os.replace(path,path.with_name(path.name+'.1'))
+        fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'ab') as stream:stream.write(payload)
 
 def update_account(c,ident,**changes):
     with account_lock(c,blocking=True):
@@ -329,7 +340,73 @@ def remote_listing(c, path):
     result = api(c, '/api/fs/list', {'path': path, 'password': '', 'page': 1, 'per_page': 0, 'refresh': True})
     return result.get('content') or []
 
+def configure_transport(c,account,folder):
+    """Serialized credential/config update, separate from slow repository checks."""
+    ident=account['id']
+    privatepath = Path(c['host']) / 'secrets/cloud-webdav.json'
+    private = read(privatepath, {})
+    if ident not in private:
+        password = secrets.token_urlsafe(36)
+        api(c, '/api/admin/user/create', {'username': ident, 'password': password, 'base_path': folder, 'role': 0, 'permission': 1 + 256 + 512 + 8 + 16 + 32 + 64 + 128})
+        private[ident] = password; save(privatepath, private)
+    # rclone's obscure format is transport configuration, not encryption at rest.
+    version = read(Path(c['host']) / 'config/versions.json', {})['RCLONE_IMAGE']['image']
+    result = subprocess.run(DOCKER + ['run', '--rm', '-i', '--network', 'none', version, 'obscure', '-'], input=private[ident], text=True, capture_output=True, timeout=20, check=True)
+    configpath = Path(c['host']) / 'secrets/cloud-rclone.conf'
+    # Each account has its own constrained WebDAV user, common worker transport.
+    import configparser
+    config = configparser.ConfigParser(interpolation=None)
+    if configpath.exists(): config.read(configpath)
+    config[ident] = {'type': 'webdav', 'url': 'http://cloud-gateway:5244/dav/', 'vendor': 'other', 'user': ident, 'pass': result.stdout.strip()}
+    fd, temporary = tempfile.mkstemp(prefix='.rclone-', dir=configpath.parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w') as stream: config.write(stream); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temporary, configpath)
+    finally:
+        if Path(temporary).exists(): Path(temporary).unlink()
+
+def verify_native(c,ident,*,diagnostic=False):
+    """Remote checks never hold the global account/config lock."""
+    from nas_native import password
+    from nas_objects import RcloneStore
+    from nas_stream import Repository,new_root
+    account=next(a for a in metadata(c)['accounts'] if a['id']==ident)
+    try:
+        if not diagnostic:
+            root=account['mount'];folder=root+'/'+account['remote_path']
+            items=remote_listing(c,root);existing=next((x for x in items if x['name']==account['remote_path']),None)
+            if existing and not existing['is_dir']:raise RuntimeError('备份目录名称已被文件占用')
+            if not existing:api(c,'/api/fs/mkdir',{'path':folder})
+            if not account.get('repository_owned') and not account.get('native_repository') and remote_listing(c,folder):raise RuntimeError('目标备份目录非空且归属未知，拒绝覆盖')
+            update_account(c,ident,profile=profile(c,account) or account.get('profile',{}))
+            with account_lock(c,blocking=True):configure_transport(c,account,folder)
+        with RcloneStore(c,account) as store:
+            registration=account.get('native_repository')
+            if not registration:
+                if diagnostic:raise RuntimeError('新备份仓库尚未完成首次验证')
+                if not store.empty():raise RuntimeError('新备份命名空间非空且归属未知，拒绝覆盖')
+                owner=new_root(password(c));registration={'id':owner['id'],'root':owner,'format':1,'state':'initializing'}
+                update_account(c,ident,native_repository=registration)
+            if diagnostic and registration['state']!='ready':raise RuntimeError('新备份仓库尚未完成首次验证')
+            repository=Repository(store,password(c),expected=registration['id'],initialize=not diagnostic and registration['state']=='initializing',initial_root=registration.get('root') if not diagnostic and registration['state']=='initializing' else None)
+            for resource in ('data','database','configuration'):repository.head(resource)
+            if not diagnostic:
+                probe='probes/'+secrets.token_hex(16);repository.put(probe,secrets.token_bytes(4096))
+                store.command(['deletefile',store.remote(probe)])
+            update_account(c,ident,native_repository={**registration,'state':'ready'})
+        update_account(c,ident,repository_owned=True,state='ready',error=None,health=None,next_verify_after=0,diagnosis_required=False,verified_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        event(c,'diagnosis-success' if diagnostic else 'verification-success',ident)
+        return {'state':'ready','account':ident}
+    except Exception as error:
+        warning=health_problem(error)
+        update_account(c,ident,state='failed',error=warning['message'],health=warning,next_verify_after=time.time()+300)
+        event(c,'diagnosis-failed' if diagnostic else 'verification-failed',ident,error=warning['message'])
+        raise RuntimeError(warning['message']) from None
+
 def verify(c, ident):
+    from nas_native_config import enabled as native_enabled
+    if native_enabled(c):return verify_native(c,ident)
     value = metadata(c)
     account = next((x for x in value['accounts'] if x['id'] == ident), None)
     if not account: raise RuntimeError('未知网盘账号')
@@ -347,50 +424,13 @@ def verify(c, ident):
         # Unknown nonempty destinations must never be adopted or overwritten.
         if not account.get('repository_owned') and contents:
             raise RuntimeError('目标备份目录不是空目录，无法确认归属；请在网盘中保留原数据并使用空的 GardenZero-Backup 目录')
-        privatepath = Path(c['host']) / 'secrets/cloud-webdav.json'
-        private = read(privatepath, {})
-        if ident not in private:
-            password = secrets.token_urlsafe(36)
-            api(c, '/api/admin/user/create', {'username': ident, 'password': password, 'base_path': folder, 'role': 0, 'permission': 1 + 256 + 512 + 8 + 16 + 32 + 64 + 128})
-            private[ident] = password; save(privatepath, private)
-        # rclone's obscure format is transport configuration, not encryption at rest.
-        version = read(Path(c['host']) / 'config/versions.json', {})['RCLONE_IMAGE']['image']
-        result = subprocess.run(DOCKER + ['run', '--rm', '-i', '--network', 'none', version, 'obscure', '-'], input=private[ident], text=True, capture_output=True, timeout=20, check=True)
-        configpath = Path(c['host']) / 'secrets/cloud-rclone.conf'
-        # Each account has its own constrained WebDAV user, common worker transport.
-        import configparser
-        config = configparser.ConfigParser(interpolation=None)
-        if configpath.exists(): config.read(configpath)
-        config[ident] = {'type': 'webdav', 'url': 'http://cloud-gateway:5244/dav/', 'vendor': 'other', 'user': ident, 'pass': result.stdout.strip()}
-        fd, temporary = tempfile.mkstemp(prefix='.rclone-', dir=configpath.parent)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, 'w') as stream: config.write(stream); stream.flush(); os.fsync(stream.fileno())
-            os.replace(temporary, configpath)
-        finally:
-            if Path(temporary).exists(): Path(temporary).unlink()
+        configure_transport(c,account,folder)
         probe = 'garden-zero-probe-' + secrets.token_hex(12)
         payload = secrets.token_hex(4096)
         command(c, ['rclone', 'rcat', ident + ':' + probe], input=payload)
         downloaded = command(c, ['rclone', 'cat', ident + ':' + probe])
         if not secrets.compare_digest(hashlib.sha256(payload.encode()).digest(), hashlib.sha256(downloaded.encode()).digest()): raise RuntimeError('网盘上传下载校验不一致')
         command(c, ['rclone', 'deletefile', ident + ':' + probe])
-        from nas_native_config import enabled as native_enabled
-        if native_enabled(c):
-            from nas_native import password
-            from nas_objects import RcloneStore
-            from nas_stream import Repository
-            with RcloneStore(c,account) as store:
-                registration=account.get('native_repository')
-                if not registration:
-                    if not store.empty():raise RuntimeError('新备份命名空间非空且归属未知，拒绝覆盖')
-                    registration={'id':secrets.token_hex(16),'format':1,'state':'initializing'}
-                    account['native_repository']=registration;save(statepath,value)
-                repository=Repository(store,password(c),expected=registration['id'],initialize=registration['state']=='initializing')
-                for resource in ('data','database','configuration'):repository.head(resource)
-                account['native_repository']={**registration,'state':'ready'}
-            account.update(repository_owned=True,state='ready',verified_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),error=None,health=None,next_verify_after=0)
-            save(statepath,value);event(c,'verification-success',ident);return {'state':'ready','account':ident}
         repo = 'rclone:' + ident + ':repository'
         if not account.get('repository_owned'):
             # Record ownership intent BEFORE init, so an interrupted init remains recoverable.
@@ -512,7 +552,7 @@ def start_backup(c,ident=None,*,automatic=False,reuse=False):
     if any(a.get('backup',{}).get('state')=='running' and process_alive(a.get('backup_job')) for a in metadata(c)['accounts']):raise RuntimeError('已有网盘备份正在进行')
     from nas_backup_control import begin,operation
     control_row=begin(c,'cloud')
-    now=datetime.datetime.now(datetime.timezone.utc).isoformat();job={'pid':os.getpid(),'process_start':Path('/proc/self/stat').read_text().split()[21]};ids=[a['id'] for a in accounts]
+    now=datetime.datetime.now(datetime.timezone.utc).isoformat();job={'pid':os.getpid(),'process_start':Path('/proc/self/stat').read_text().split()[21],'task':control_row['id']};ids=[a['id'] for a in accounts]
     value=metadata(c);known={a['id']:a['backup'] for a in summary(c)}
     for a in value['accounts']:
         if a['id'] in ids:a.update(backup={**known[a['id']],'state':'running','phase':None,'started':now,'error':None,'finished':None,'source':None,'snapshot_id':None,'uploaded_bytes':None,'processed_bytes':None,'consistency':'eventual'},backup_job=job)

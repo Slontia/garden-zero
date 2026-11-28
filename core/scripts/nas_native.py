@@ -10,7 +10,7 @@ from nas_btrfs_stream import Snapshots
 from nas_snapshot_budget import Budget,BudgetExceeded
 from nas_native_state import State
 from nas_objects import RcloneStore
-from nas_stream import Repository,Journal,IntegrityError
+from nas_stream import Repository,Journal,IntegrityError,new_root
 
 from nas_native_config import ENGINE,enabled
 
@@ -47,12 +47,24 @@ class Manager:
   registration=account.get('native_repository')
   if not registration:
    if not store.empty():raise IntegrityError('Native cloud namespace already exists with unknown ownership')
-   registration={'id':secrets.token_hex(16),'state':'initializing','format':1}
+   root=new_root(password(self.c));registration={'id':root['id'],'root':root,'state':'initializing','format':1}
    update_account(self.c,account['id'],native_repository=registration)
-  repo=Repository(store,password(self.c),expected=registration['id'],initialize=registration['state']=='initializing')
+  repo=Repository(store,password(self.c),expected=registration['id'],initialize=registration['state']=='initializing',initial_root=registration.get('root') if registration['state']=='initializing' else None)
   if registration['state']!='ready':
    registration={**registration,'state':'ready'};update_account(self.c,account['id'],native_repository=registration)
   return repo
+ def reconcile_creations(self):
+  # A durable random path plus verified source identity identifies OUR pending
+  # clone. Register its actual immutable UUID before any collector can delete.
+  source=self.snapshots.source()
+  for ident,point in self.state.snapshot()['checkpoints'].items():
+   if point.get('state')!='creating':continue
+   if not self.snapshots.path(ident).exists():
+    self.state.update(lambda s,i=ident:s['checkpoints'].pop(i,None));continue
+   if point.get('source_uuid')!=source['uuid'] or type(point.get('requested_generation')) is not int:raise IntegrityError('Incomplete checkpoint creation ownership intent')
+   metadata=self.snapshots.metadata(ident)
+   if metadata['source_uuid']!=point['source_uuid'] or metadata['creation_generation']<=point['requested_generation']:raise IntegrityError('Pending checkpoint does not match its creation intent')
+   self.state.checkpoint(ident,state='ready',**metadata)
  def checkpoint(self):
   self.guard();source=self.snapshots.source();state=self.state.snapshot();latest=state.get('latest')
   if latest and latest['source_uuid']==source['uuid'] and source['generation']<=latest['creation_generation']:
@@ -62,7 +74,7 @@ class Manager:
     if metadata['snapshot_uuid']!=latest['snapshot_uuid']:raise IntegrityError('Registered current checkpoint UUID changed')
     return ident,metadata
   if len(state['checkpoints'])>=8:raise BudgetExceeded('Checkpoint count budget reached; reclaim stale references before another capture')
-  ident=secrets.token_hex(16);self.state.checkpoint(ident,state='creating',created=now())
+  ident=secrets.token_hex(16);self.state.checkpoint(ident,state='creating',created=now(),source_uuid=source['uuid'],requested_generation=source['generation'])
   metadata=self.snapshots.create(ident,qgroup=self.budget.group);self.state.checkpoint(ident,state='ready',**metadata)
   self.state.update(lambda s:s.update(latest={'id':ident,**metadata}));return ident,metadata
  def data(self,account,repo,journal):
@@ -113,7 +125,8 @@ class Manager:
    previous=repo.manifest(head['commit']);tag=previous['producer'];result=previous.get('result') or {}
    if tag.get('system')==identity['system'] and tag.get('timeline')==identity['timeline'] and tag.get('image')==identity['image']:
     start=tag.get('end_lsn',result.get('end_lsn'));end=lsn(identity['flush_lsn'])
-    if start is not None and start>=end:
+    if start is not None and start>end:raise IntegrityError('Database flush position moved behind the committed recovery point')
+    if start is not None and start==end:
      self.state.account(ident,database_pending=None,database_sequence=head['sequence']);return previous
     if start is not None and not pending and time.time()-local.get('database_checked_at',0)<300:return previous
     if pending:
@@ -124,7 +137,7 @@ class Manager:
   if factory is None:
    floor=self.c.get('critical_image_outer_free',self.c['critical_outer_free'])
    if shutil.disk_usage(Path(self.c['image']).parent).free<floor+256*1024**2:raise BudgetExceeded('Internal reserve insufficient for an online physical base')
-   point=secrets.token_hex(16);tag={'kind':'postgres-base',**identity,'attempt':point};factory=lambda:client.base(point)
+   point=secrets.token_hex(16);tag={'kind':'postgres-base',**identity,'attempt':point};factory=lambda:client.base(point,check=self.guard)
   self.state.account(ident,database_pending={'id':point,'identity':tag,'parent':parent})
   try:
    with factory() as producer:manifest=repo.upload('database',point,producer,journal,producer=tag,parent=parent,minimum=local.get('database_sequence',0),finish=producer.finish,check=self.guard)
@@ -155,16 +168,21 @@ class Manager:
   self.state.account(ident,configuration_pending=None,configuration_sequence=manifest['sequence'],configuration_signature=signature,configuration_checked_at=time.time(),configuration_success=now());return manifest
  def collect(self):
   state=self.state.snapshot();referenced={state['latest']['id']} if state.get('latest') else set()
-  for account in state['accounts'].values():
+  from nas_cloud import metadata
+  active={a['id'] for a in metadata(self.c)['accounts']}
+  for ident,account in state['accounts'].items():
+   if ident not in active:continue  # Keep recovery cursors, release deleted-target clones.
    if account.get('data_parent'):referenced.add(account['data_parent'])
-   if account.get('data_pending'):referenced.add(account['data_pending']['id'])
+   if account.get('data_pending'):
+    referenced.add(account['data_pending']['id'])
+    if account['data_pending'].get('parent'):referenced.add(account['data_pending']['parent'])
   for ident,point in state['checkpoints'].items():
    if ident in referenced or point.get('state')!='ready':continue
    if self.snapshots.path(ident).exists():self.snapshots.discard(ident,point['snapshot_uuid'])
    self.state.update(lambda s,i=ident:s['checkpoints'].pop(i,None))
  def backup(self,account):
   from nas_cloud import update_account,event
-  self.guard();ident=account['id'];previous=account.get('backup',{});record={**previous,'state':'running','error':None,'finished':None,'engine':ENGINE,'phase':'uploading','started':now(),'last_success':previous.get('last_success'),'consistency':'eventual'}
+  self.guard();self.reconcile_creations();ident=account['id'];previous=account.get('backup',{});record={**previous,'state':'running','error':None,'finished':None,'engine':ENGINE,'phase':'uploading','started':now(),'last_success':previous.get('last_success'),'consistency':'eventual'}
   update_account(self.c,ident,backup=record)
   try:
    with RcloneStore(self.c,account) as store:
@@ -180,4 +198,5 @@ class Manager:
    from nas_backup_control import Interrupted
    record.update(state='interrupted' if isinstance(error,Interrupted) else 'failed',finished=now(),error=str(error),last_error=str(error),last_error_at=now())
    event(self.c,'native-backup-failed',ident,error=str(error));raise
-  finally:update_account(self.c,ident,backup=record);self.collect()
+  finally:
+   update_account(self.c,ident,backup=record,**({'diagnosis_required':record['state']=='failed'} if record['state'] in ('failed','success') else {}));self.collect()

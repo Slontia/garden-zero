@@ -50,7 +50,7 @@ def prepare(c,*,apply=False):
  hba=Path(c['mount'])/'postgres/pg_hba.conf'
  if hba.is_symlink():raise IntegrityError('Linked database authentication file refused')
  original=hba.read_text();begin='# GardenZero native backup BEGIN';end='# GardenZero native backup END'
- block=begin+'\n'+''.join('host '+db+' '+role+' '+address+'/32 scram-sha-256\n' for db in ('replication','postgres') for address in (info['gateway'],'127.0.0.1'))+end+'\n'
+ block=begin+'\n'+''.join('host '+db+' '+role+' '+address+'/32 scram-sha-256\n' for db in ('replication','postgres') for address in (info['gateway'],'127.0.0.1'))+''.join('host '+db+' '+role+' '+address+' reject\n' for db in ('all','replication') for address in ('0.0.0.0/0','::/0'))+end+'\n'
  if begin in original:
   left=original.index(begin);right=original.index(end,left)+len(end)
   if left!=0:raise IntegrityError('Backup authentication block moved; refusing to reorder user authentication rules')
@@ -63,7 +63,8 @@ def prepare(c,*,apply=False):
   with os.fdopen(fd,'w') as f:f.write(block+original);f.flush();os.fsync(f.fileno())
   os.replace(name,hba)
  finally:Path(name).unlink(missing_ok=True)
- admin(c,'SELECT pg_reload_conf()')
+ if admin(c,'SELECT COUNT(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')!='0':raise IntegrityError('Database authentication rules failed parse validation')
+ if admin(c,'SELECT pg_reload_conf()')!='t':raise RuntimeError('Database authentication reload failed')
  env=root/'secrets/native-postgres-client.env'
  if env.is_symlink():raise IntegrityError('Linked database backup environment refused')
  env.write_text('PGUSER='+role+'\nPGPASSWORD='+password+'\nPGHOST=127.0.0.1\nPGCONNECT_TIMEOUT=5\n');env.chmod(0o600)
@@ -72,11 +73,11 @@ def prepare(c,*,apply=False):
  save(record,{'state':'ready','role':role,'system':info['system'],'image':info['image'],'gateway':info['gateway']});return {'state':'ready','role':role,'system':info['system']}
 
 class Base:
- def __init__(self,client,attempt):
+ def __init__(self,client,attempt,*,check=lambda:None):
   from nasctl import DOCKER
   self.client=client;self.tag='garden-zero-'+identifier(attempt)
   args=DOCKER+['exec','--user','999:999','--env-file',str(Path(client.c['host'])/'secrets/native-postgres-client.env'),'-e','PGAPPNAME='+self.tag,client.info['container'],'nice','-n','19','pg_basebackup','-D','-','-Ft','-X','fetch','--checkpoint=spread','--max-rate=1024','--manifest-checksums=SHA256']
-  self.producer=ProcessStream(args);self.tap=TappedBase(self.producer)
+  self.producer=ProcessStream(args,check=check);self.tap=TappedBase(self.producer)
  def read(self,n):return self.tap.read(n)
  def finish(self):return self.tap.finish()
  def close(self):
@@ -113,7 +114,7 @@ class Client:
     with conn.cursor() as cur:cur.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename=%s AND application_name=%s AND pid<>pg_backend_pid()',(self.role,tag))
    finally:conn.close()
   except Exception:pass  # Never kill a database process to stop its backup client.
- def base(self,attempt):return Base(self,attempt)
+ def base(self,attempt,*,check=lambda:None):return Base(self,attempt,check=check)
  def wal(self,start,end,identity,*,check=lambda:None):
   current=self.identity()
   if current['system']!=identity['system'] or current['timeline']!=identity['timeline']:raise IntegrityError('Database identity/timeline changed; new baseline required')

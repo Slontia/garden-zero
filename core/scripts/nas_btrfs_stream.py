@@ -3,7 +3,7 @@
 No formatting, writable application mounts, or arbitrary snapshot deletion. The
 caller runs under the backup task's resource-limited service, not the NAS agent.
 """
-import json,os,re,signal,subprocess,threading
+import json,os,re,signal,subprocess,threading,select,time
 from pathlib import Path
 from nas_stream import identifier,IntegrityError
 
@@ -14,14 +14,25 @@ class ProcessStream:
  def drain(self):
   while block:=self.process.stderr.read(4096):
    if len(self.error)<65536:self.error.extend(block[:65536-len(self.error)])
- def read(self,n):self.check();return self.process.stdout.read(n)
+ def read(self,n):
+  if n<=0:return b''
+  while True:
+   self.check()
+   if select.select([self.process.stdout],[],[],.25)[0]:return os.read(self.process.stdout.fileno(),n)
  def finish(self):
-  self.check();status=self.process.wait(timeout=120);self.reader.join(timeout=5)
+  deadline=time.monotonic()+120
+  while self.process.poll() is None:
+   self.check()
+   if time.monotonic()>=deadline:raise RuntimeError('Backup producer did not exit after its stream ended')
+   try:self.process.wait(timeout=.25)
+   except subprocess.TimeoutExpired:pass
+  status=self.process.returncode;self.reader.join(timeout=5)
   if status:raise RuntimeError('Backup stream producer failed; no recovery point published')
   self.finished=True
  def close(self):
   if self.process.poll() is None:
-   os.killpg(self.process.pid,signal.SIGTERM)
+   try:os.killpg(self.process.pid,signal.SIGTERM)
+   except ProcessLookupError:pass
    try:self.process.wait(timeout=5)
    except subprocess.TimeoutExpired:os.killpg(self.process.pid,signal.SIGKILL);self.process.wait(timeout=10)
   self.process.stdout.close();self.reader.join(timeout=5);self.process.stderr.close()
