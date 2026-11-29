@@ -3,7 +3,6 @@
   "scope": "所有 NAS 应用按需只读访问 data；仅约束各路径的唯一常规写入者，不限制宿主机管理员",
   "readers": [
     "meta",
-    "tailscale",
     "files",
     "smb",
     "git",

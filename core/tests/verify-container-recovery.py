@@ -15,7 +15,7 @@ class Tests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name); (self.root / 'state').mkdir(); (self.root / 'locks').mkdir()
         self.c = {'host': str(self.root), 'project': 'fixture', 'ml_enabled': True}
-        self.selected = ['meta', 'tailscale', 'postgres', 'immich', 'ml']
+        self.selected = ['meta', 'postgres', 'immich', 'ml']
         self.rows = {s: {'service': s, 'name': 'fixture-' + s, 'state': 'running', 'health': 'healthy', 'exit_code': 0} for services in n.MODULES.values() for s in services}
         self.specs = {s: {} for s in self.rows}
         self.specs['immich-server']['depends_on'] = {'database': {'condition': 'service_healthy'}, 'cache': {'condition': 'service_healthy'}}
@@ -40,7 +40,7 @@ class Tests(unittest.TestCase):
         self.assertIn('--no-deps', self.compose.call_args.args)
         self.assertEqual(self.compose.call_count, 1)
     def test_disabled_apps_are_not_started(self):
-        self.selected = ['meta', 'tailscale', 'postgres']; self.down('immich-server'); self.down('cache'); self.down('immich-machine-learning')
+        self.selected = ['meta', 'postgres']; self.down('immich-server'); self.down('cache'); self.down('immich-machine-learning')
         r.tick(self.c, 100); self.compose.assert_not_called()
     def test_dependency_is_recovered_before_its_consumer(self):
         self.down('database'); self.down('immich-server'); r.tick(self.c, 100)

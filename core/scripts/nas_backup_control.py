@@ -23,6 +23,14 @@ def host_timezone():
 
 class Interrupted(InterruptedError): pass
 
+def failed_record(record,error):
+    """Cancellation is a task outcome, never a replacement for a real failure."""
+    stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    result={**record,'state':'interrupted' if isinstance(error,Interrupted) else 'failed','error':str(error),'finished':stamp}
+    if isinstance(error,Interrupted):result['last_interrupted_at']=stamp
+    else:result.update(last_error=str(error),last_error_at=stamp)
+    return result
+
 def read(path, default):
     try: return json.loads(path.read_text())
     except FileNotFoundError: return default
@@ -134,6 +142,7 @@ def check():
 def run(args, **kwargs):
     """Cancellation-aware child wait; use normal waits for lifecycle stop/start."""
     control=ACTIVE.get()
+    on_progress=kwargs.pop('on_progress',None)
     if not control or control.suspended:return subprocess.run(args,**kwargs)
     control.check(); require=kwargs.pop('check',False); timeout=kwargs.pop('timeout',None); data=kwargs.pop('input',None)
     if kwargs.pop('capture_output',False): kwargs.update(stdout=subprocess.PIPE,stderr=subprocess.PIPE)
@@ -144,8 +153,11 @@ def run(args, **kwargs):
         try:
             while True:
                 try:
-                    out,err=p.communicate(data if first else None,timeout=.25);break
-                except subprocess.TimeoutExpired:
+                    out,err=p.communicate(data if first else None,timeout=.25)
+                    if on_progress:on_progress(err)
+                    break
+                except subprocess.TimeoutExpired as pending:
+                    if on_progress:on_progress(pending.stderr)
                     first=False;control.check()
                     if timeout is not None and time.monotonic()-started>=timeout:raise subprocess.TimeoutExpired(args,timeout)
         except BaseException:

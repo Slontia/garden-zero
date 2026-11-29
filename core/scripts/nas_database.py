@@ -3,6 +3,7 @@ import sys
 sys.dont_write_bytecode=True
 import json,os,re,secrets,subprocess
 from pathlib import Path
+from nas_ports import local as local_endpoint
 
 def application_databases(c):
  from nas_apps import APPS
@@ -23,8 +24,9 @@ def credentials(c,migrate=False):
    with os.fdopen(fd,'w') as stream:stream.write(secrets.token_hex(32)+'\n')
  passwords={name:(secret/(name+'-db-password')).read_text().strip() for name in application_databases(c)}
  if any(not re.fullmatch('[a-f0-9]{64}',v) for v in passwords.values()):raise RuntimeError('Unexpected application database credential format')
- remote=json.loads((host/'state/remote.json').read_text()) if (host/'state/remote.json').exists() else {}
- base=remote.get('knowledge','http://127.0.0.1:8082')
+ from nas_remote import endpoints
+ remote=endpoints(c)
+ base=remote.get('knowledge',local_endpoint(c,'knowledge'))
  settings={'immich.env':'DB_PASSWORD='+passwords['immich']+'\n','joplin.env':'POSTGRES_PASSWORD='+passwords['joplin']+'\nAPP_BASE_URL='+base+'\n'}
  for name,value in settings.items():
   path=host/'config'/name

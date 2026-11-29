@@ -3,13 +3,20 @@
 Only a backup worker is created/stopped. Object names are sharded hashes, avoiding
 an ever-growing cloud directory on the normal lookup/write path.
 """
-import hashlib,json,re,subprocess,uuid,os
+import hashlib,json,re,subprocess,uuid,os,time
 from pathlib import Path
 from nas_stream import Missing,IntegrityError,path
 from nas_backup_control import check,run,ACTIVE
 
 DOCKER=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
 ROOT='native-v1'
+
+def retry_wait(seconds):
+ deadline=time.monotonic()+seconds
+ while True:
+  check();remaining=deadline-time.monotonic()
+  if remaining<=0:return
+  time.sleep(min(.25,remaining))
 
 def object_path(name,root=ROOT):
  path(name)
@@ -24,6 +31,7 @@ class RcloneStore:
   if not re.fullmatch('[a-z][a-z0-9-]{0,79}',ident):raise RuntimeError('Invalid cloud transport identity')
   if not re.fullmatch(r'[1-9][0-9]{0,3}[kKmM]',bandwidth):raise RuntimeError('Invalid transfer bandwidth budget')
   object_path('repository.json',namespace);self.namespace=namespace
+  self.progress=None
   self.c=c;self.ident=ident;self.bandwidth=bandwidth;self.worker='nas-native-'+uuid.uuid4().hex;self.active=False;self.uploaded_bytes=0;self.downloaded_bytes=0
  def __enter__(self):
   image=json.loads((Path(self.c['host'])/'config/versions.json').read_text())['CLOUD_BACKUP_IMAGE']['image']
@@ -55,19 +63,29 @@ class RcloneStore:
  def command(self,args,*,data=None,limit=65536,missing=False):
   if not self.active:raise RuntimeError('Object transport is not active')
   check()
-  cmd=DOCKER+['exec']+(['-i'] if data is not None else [])+[self.worker,'rclone','--config','/credentials/rclone.conf','--bwlimit',self.bandwidth,'--transfers','1','--checkers','1','--retries','1','--low-level-retries','1','--contimeout','10s','--timeout','60s',*args]
+  cmd=DOCKER+['exec']+(['-i'] if data is not None else [])+[self.worker,'rclone','--config','/credentials/rclone.conf','--use-json-log','--stats','1s','--stats-log-level','NOTICE','--bwlimit',self.bandwidth,'--transfers','1','--checkers','1','--retries','1','--low-level-retries','1','--contimeout','10s','--timeout','180s',*args]
   # cat is constrained at the producer with --head; normal outputs are small.
-  result=run(cmd,input=data,capture_output=True,timeout=600)
-  if result.returncode:
+  for attempt in range(3):
+   check()
+   # rcat cannot replay stdin itself. Replay only our bounded immutable chunk,
+   # after the previous command exited; never retry missing/ownership errors.
+   callback=self.progress.transfer('uploaded' if data is not None else 'downloaded') if self.progress and args[0] in ('rcat','cat') else None
+   direction='uploaded' if data is not None else 'downloaded'
+   try:result=run(cmd,input=data,capture_output=True,timeout=600,**({'on_progress':callback} if callback else {}))
+   finally:
+    if callback:self.progress.update(force=True,**{direction+'_speed':0})
+   if not result.returncode:
+    if len(result.stdout)>limit:raise IntegrityError('Cloud response exceeded its read budget')
+    return result.stdout
    if missing and result.returncode in (3,4):raise Missing('Cloud object absent')
+   retry=result.returncode==5 and attempt<2
    from nas_cloud import event
    diagnostic=result.stderr.decode(errors='replace') if isinstance(result.stderr,bytes) else str(result.stderr)
    diagnostic=re.sub(r'https?://[^\s"<>]+','[url]',diagnostic,flags=re.I)
-   try:event(self.c,'native-transport-failed',self.ident,transport_operation=args[0],exit_code=result.returncode,diagnostic=diagnostic[-2000:])
+   try:event(self.c,'native-transport-failed',self.ident,transport_operation=args[0],exit_code=result.returncode,attempt=attempt+1,will_retry=retry,diagnostic=diagnostic[-2000:])
    except OSError:pass  # A full/unavailable log disk cannot hide the transport error.
-   raise RuntimeError('Native cloud object transfer failed; previous committed backups are retained')
-  if len(result.stdout)>limit:raise IntegrityError('Cloud response exceeded its read budget')
-  return result.stdout
+   if not retry:raise RuntimeError('Native cloud object transfer failed; previous committed backups are retained')
+   retry_wait((2,8)[attempt])
  def remote(self,name):return self.ident+':'+object_path(name,self.namespace)
  def put(self,name,data):
   if len(data)>16*1024**2+32:raise IntegrityError('Cloud object exceeds buffer budget')

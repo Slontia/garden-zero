@@ -1,0 +1,14 @@
+[Unit]
+Description=Independent private network and HTTPS proxy
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Replace these paths. Do not point this service at a NAS configuration file.
+ExecStart=/usr/bin/bash /opt/garden-zero/core/integrations/start-access.sh /etc/private-access/tailscale.env /etc/private-access/caddy.env
+TimeoutStartSec=180
+UMask=0077
+[Install]
+WantedBy=multi-user.target

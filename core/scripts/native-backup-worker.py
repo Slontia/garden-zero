@@ -5,7 +5,7 @@ sys.dont_write_bytecode=True
 import argparse,json,os,time,datetime
 from pathlib import Path
 from nasctl import cfg,lock,audit
-from nas_backup_control import operation,check,save
+from nas_backup_control import operation,check,save,failed_record
 from nas_native_jobs import handoff
 from nas_native import Manager,enabled
 from nas_cloud import metadata,update_account,process_alive
@@ -53,9 +53,9 @@ def run_job(c,spec,row,*,specfile,manager_factory=Manager):
    finally:lifecycle.__exit__(None,None,None)
   record.update(state='success',error=None,last_error=None,last_success=datetime.datetime.now(datetime.timezone.utc).isoformat())
  except BaseException as error:
-  state='interrupted' if isinstance(error,Interrupted) else 'failed';record.update(state=state,error=str(error),last_error=str(error))
+  record=failed_record(record,error);state=record['state']
   for account in metadata(c)['accounts']:
-   if account['id'] in spec['accounts'] and account.get('backup',{}).get('state')=='running':update_account(c,account['id'],backup={**account['backup'],'state':state,'error':str(error),'last_error':str(error),'finished':datetime.datetime.now(datetime.timezone.utc).isoformat()})
+   if account['id'] in spec['accounts'] and account.get('backup',{}).get('state')=='running':update_account(c,account['id'],backup=failed_record(account['backup'],error))
   raise
  finally:
   record['finished']=datetime.datetime.now(datetime.timezone.utc).isoformat();save(statuspath,record);specfile.unlink(missing_ok=True)

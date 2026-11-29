@@ -13,7 +13,7 @@ class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);root=Path(self.tmp.name)
   for name in ['state','config','secrets']:(root/name).mkdir()
-  self.c={'host':str(root),'project':'fixture','ml_enabled':False,'autostart':['meta','tailscale'],'root':str(root),'data':str(root/'data')}
+  self.c={'host':str(root),'project':'fixture','ml_enabled':False,'autostart':['meta'],'root':str(root),'data':str(root/'data')}
   self.stack=contextlib.ExitStack();self.addCleanup(self.stack.close)
  def start(self,module):
   for name in ['mount','volume','wait_services','audit']:self.stack.enter_context(patch.object(n,name))
@@ -34,10 +34,10 @@ class Tests(unittest.TestCase):
   for action in ['stop','restart']:
    for module in ('postgres','identity'):
     with self.assertRaises(RuntimeError):n.action(self.c,{'action':action,'module':module})
- def test_identity_start_checks_certificate_before_launch(self):
+ def test_identity_start_does_not_manage_external_https(self):
   self.c['sso']={'prepared':True};(Path(self.c['host'])/'config/authentik.env').write_text('configured')
-  with patch.object(n,'inventory',return_value=[]),patch('nas_sso.renew_certificate') as renew:
-   calls=self.start('identity');renew.assert_called_once_with(self.c,reload=False);self.assertEqual(calls[0][-1],'database');self.assertIn('identity-gateway',calls[-1])
+  with patch.object(n,'inventory',return_value=[]),patch('nas_sso.validate_ingress') as renew:
+   calls=self.start('identity');renew.assert_not_called();self.assertEqual(calls[0][-1],'database');self.assertIn('authentik-server',calls[-1]);self.assertNotIn('identity-gateway',calls[-1])
  def test_identity_consumers_block_database_unmount(self):
   for service in ('authentik-server','authentik-worker'):
    with patch.object(n,'inventory',return_value=[{'service':service,'state':'running'}]):

@@ -3,13 +3,14 @@ import sys as _nas_sys
 _nas_sys.dont_write_bytecode=True
 import json,re,urllib.request,urllib.parse,xml.etree.ElementTree as ET
 from pathlib import Path
+from nas_ports import local as local_endpoint
 FOLDER='nas-shared';PATH='/var/syncthing/Shared'
 
 def api(c,path,data=None,method=None):
  key=ET.parse(Path(c['host'])/'state/syncthing/config.xml').findtext('gui/apikey')
  if not key:raise RuntimeError('同步服务认证未配置')
  op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
- req=urllib.request.Request('http://127.0.0.1:8384/rest/'+path,data=json.dumps(data).encode() if data is not None else None,method=method,headers={'X-API-Key':key,'Content-Type':'application/json'})
+ req=urllib.request.Request(local_endpoint(c,'syncthing','/rest/')+path,data=json.dumps(data).encode() if data is not None else None,method=method,headers={'X-API-Key':key,'Content-Type':'application/json'})
  with op.open(req,timeout=20) as r:
   body=r.read();return json.loads(body) if body else None
 
@@ -21,7 +22,7 @@ def prepare(c):
  folders=api(c,'config/folders')
  if any(f.get('id')!=FOLDER for f in folders):raise RuntimeError('存在其他同步空间，请先核实，拒绝自动更改')
  for f in folders:owned_folder(f)
- # No public discovery/relay and no auto acceptance. Only private Serve forwards transport.
+ # No public discovery/relay and no auto acceptance. Transport uses explicitly configured network listeners.
  api(c,'config/options',{'listenAddresses':['tcp://0.0.0.0:22000'],'globalAnnounceEnabled':False,'localAnnounceEnabled':False,'relaysEnabled':False,'natEnabled':False},'PATCH')
  if not folders:
   f=api(c,'config/defaults/folder');f.update(id=FOLDER,label='共享',path=PATH,type='sendreceive',ignorePerms=True,maxConflicts=-1,rescanIntervalS=300,fsWatcherEnabled=True,minDiskFree={'value':5,'unit':'%'})
@@ -30,7 +31,7 @@ def prepare(c):
  return summary(c)
 
 def pair(c,device_id,name='Mac'):
- if not isinstance(device_id,str) or len(device_id)>100 or not re.fullmatch(r'[A-Za-z0-9 -]+',device_id):raise RuntimeError('请输入 Syncthing 设备 ID，不能使用 Tailscale ID 或 API Key')
+ if not isinstance(device_id,str) or len(device_id)>100 or not re.fullmatch(r'[A-Za-z0-9 -]+',device_id):raise RuntimeError('请输入有效的 Syncthing 设备 ID')
  verified=api(c,'svc/deviceid?'+urllib.parse.urlencode({'id':device_id}))
  if not verified.get('id'):raise RuntimeError('同步设备 ID 无效')
  identity=verified['id'];own=api(c,'system/status')['myID']

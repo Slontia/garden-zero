@@ -5,10 +5,10 @@ _nas_sys.dont_write_bytecode=True
 import argparse,contextlib,datetime,fcntl,hashlib,hmac,http.client,http.server,json,os,shutil,socket,socketserver,subprocess,sys,tarfile,tempfile,threading,time,urllib.request
 from pathlib import Path
 from nas_policy import backup_due,backup_summary,mirror_due
-CONFIG=Path(os.environ.get('NAS_HOST_CONFIG','/mnt/c/nas/system/config/config.json'))
+from nas_paths import config_path
+CONFIG=config_path(__file__)
 DOCKER=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
-MODULES={'cloud':['cloud-gateway'],'identity':['authentik-server','authentik-worker','identity-gateway'],'immich':['immich-server','cache'],'postgres':['database'],'ml':['immich-machine-learning'],'meta':['meta'],'knowledge':['joplin'],'git':['git'],'smb':['smb'],'syncthing':['syncthing'],'tailscale':['tailscale']}
-WRITER=None
+MODULES={'cloud':['cloud-gateway'],'identity':['authentik-server','authentik-worker'],'immich':['immich-server','cache'],'postgres':['database'],'ml':['immich-machine-learning'],'meta':['meta'],'knowledge':['joplin'],'git':['git'],'smb':['smb'],'syncthing':['syncthing']}
 LOCK_ROOT=Path('/run/nas')
 _APP_OPERATIONS={};_APP_OPERATIONS_LOCK=threading.Lock()
 BUSINESS=['immich','knowledge','git','smb','syncthing','ml']
@@ -146,7 +146,7 @@ def desired_state(c):
   state={'schema':1,'modules':modules,'ml_preference':'ml' in modules}
  if isinstance(state,dict) and isinstance(state.get('modules'),list):state={**state,'modules':[m for m in state['modules'] if m!='files']}
  if state.get('schema')!=1 or not isinstance(state.get('modules'),list) or any(m not in MODULES for m in state['modules']):raise RuntimeError('Invalid persisted service selection')
- state={**state,'modules':list(dict.fromkeys(state['modules']+['meta','tailscale','postgres']+(['identity'] if c.get('sso',{}).get('prepared') else [])+(['cloud'] if c.get('cloud_bridge_prepared') else [])))}
+ state={**state,'modules':list(dict.fromkeys(state['modules']+['meta','postgres']+(['identity'] if c.get('sso',{}).get('prepared') else [])+(['cloud'] if c.get('cloud_bridge_prepared') else [])))}
  if 'immich' not in state['modules']:state['modules']=[m for m in state['modules'] if m!='ml']
  return state
 
@@ -159,7 +159,7 @@ def _remember(c,modules,enabled):
  state=desired_state(c);selection=set(state['modules'])
  selection.update(modules) if enabled else selection.difference_update(modules)
  if 'ml' in modules and ('immich' not in modules or enabled):state['ml_preference']=enabled
- state['modules']=[m for m in MODULES if m in selection or m in ('meta','tailscale','postgres')]
+ state['modules']=[m for m in MODULES if m in selection or m in ('meta','postgres')]
  path=Path(c['host'])/'state/desired-modules.json'
  fd,tmp=tempfile.mkstemp(prefix='.desired-',dir=path.parent)
  try:
@@ -202,15 +202,10 @@ def start(c,module,enable_all=False):
   total=int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:')))*1024
   if total<5*1024**3:raise RuntimeError('WSL memory increase not active; restart WSL before starting machine learning')
  remember(c,modules,True)
- infra=[m for m in modules if m in ('meta','tailscale')]
+ infra=[m for m in modules if m=='meta']
  if 'meta' in modules:run(['systemctl','start','nas-agent.service'],stdout=subprocess.DEVNULL)
  if infra:
   compose(c,'up','-d','--no-build',*sum([MODULES[m] for m in infra],[]))
- if 'identity' in modules:
-  with database_lock():
-   from nas_sso import renew_certificate
-   gateway=next((row for row in inventory(c) if row['service']=='identity-gateway'),{})
-   renew_certificate(c,reload=gateway.get('state')=='running')
  if any(m in ('immich','ml','knowledge','postgres','identity') for m in modules):
   mount(c)
   with database_lock():
@@ -239,16 +234,11 @@ def stop(c,module,remember_selection=True):
  modules=BUSINESS if module=='business' else list(MODULES) if module=='all' else ['immich','ml'] if module=='immich' else [module]
  if any(m not in MODULES for m in modules):raise RuntimeError('Unknown module')
  if remember_selection:remember(c,modules,False)
- if any(m in modules for m in ('smb','tailscale')):
-  if WRITER:WRITER.revoke('module-stop')
-  else:
-   from nas_writer import Writer
-   Writer(c,audit).revoke('cli-module-stop')
  services=sum([MODULES[m] for m in modules],[])
  # Application first; database last. `stop` never removes volumes or images.
- application=[s for s in services if s not in ('database','cache','meta','tailscale')]
+ application=[s for s in services if s not in ('database','cache','meta')]
  existing={x['service'] for x in inventory(c)}
- for group in [application,['cache'],['database'],['meta'],['tailscale']]:
+ for group in [application,['cache'],['database'],['meta']]:
   selected=[s for s in group if s in services and s in existing]
   if selected:compose(c,'stop','--timeout','90',*selected)
  for x in inventory(c):
@@ -294,11 +284,13 @@ def status(c):
    d=shutil.disk_usage(c[key]);result['disk'][name]={'total':d.total,'free':d.free,'used':d.used}
   except Exception:result['disk'][name]={'state':'unavailable'}
  try:
-  p=Path(c['image']);st=p.stat();result['disk']['image']={'logical':st.st_size,'allocated':st.st_blocks*512,'location':'internal' if str(p).startswith('/mnt/c/nas/') else 'ssd','backing_free':shutil.disk_usage(p.parent).free}
+  p=Path(c['image']);st=p.stat();result['disk']['image']={'logical':st.st_size,'allocated':st.st_blocks*512,'location':c.get('database_location','unknown'),'backing_free':shutil.disk_usage(p.parent).free}
  except OSError:pass
  from nas_resources import snapshot as resource_snapshot
  result['resources']=resource_snapshot(c['project'],inspected if 'inspected' in locals() else None)
  result['recovery']=read_state(c,'container-recovery.json',{'services':{}})
+ from nas_ports import configured as host_ports
+ result['ports']=host_ports(c)
  result['sso']={'enabled':bool(c.get('sso',{}).get('enabled'))}
  result['joplin']=read_state(c,'joplin-account.json',{'state':'not_configured'})
  result['operations']=application_operations()
@@ -334,35 +326,13 @@ def status(c):
    from nas_sync import summary
    result['syncthing']=summary(c)
   except Exception as e:result['syncthing']={'state':'unavailable','error':str(e)}
- result['file_access']=writer_snapshot(c)
- try:
-  from nas_writer import peers
-  result['file_access']['devices']=peers()
- except Exception:result['file_access']['devices']=[]
- result['remote']={'state':'login_required'}
- try:
-  ts=json.loads(output(DOCKER+['exec','nas-tailscale-1','tailscale','status','--json']))
-  result['remote']={'state':ts.get('BackendState','unknown'),'dns':ts.get('Self',{}).get('DNSName','')}
- except Exception:pass
- if result['remote']['state']!='Running' and result['modules'].get('tailscale',{}).get('state')=='ready':result['modules']['tailscale']['state']='login_required'
+ result['file_access']={'mode':c.get('file_access',{}).get('mode','unconfigured')}
+ from nas_remote import network_status
+ result['remote']=network_status(c)
  from nas_apps import snapshot as application_snapshot
  result['apps']=application_snapshot(c,result['modules'],desired_state(c))
  return result
 
-def writer_snapshot(c):
- if WRITER:return WRITER.snapshot()
- class Connection(http.client.HTTPConnection):
-  def connect(self):
-   self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(5);self.sock.connect('/run/nas-control/control.sock')
- conn=Connection('localhost')
- try:
-  token=(Path(c['host'])/'secrets/agent-token').read_text().strip()
-  conn.request('GET','/writer',headers={'Authorization':'Bearer '+token})
-  response=conn.getresponse()
-  if response.status!=200:raise RuntimeError('Writer status unavailable')
-  return json.loads(response.read())
- except Exception:return {'mode':'unknown','active_writer':None,'writer_selection':'unavailable'}
- finally:conn.close()
 
 def read_state(c,name,default):
  p=Path(c['host'])/'state'/name
@@ -399,10 +369,6 @@ def _capture_backup(c,*,incremental=False):
  from nas_backup_control import check,ACTIVE,Interrupted,run as backup_run
  control=ACTIVE.get()
  check()
- if WRITER:WRITER.revoke('backup')
- else:
-  from nas_writer import Writer
-  Writer(c,audit).revoke('cli-backup')
  last=read_state(c,'backup.json',{})
  inv={x['service']:x for x in inventory(c)}
  if inv.get('database',{}).get('state')!='running':
@@ -534,14 +500,7 @@ def logs(c,module):
 
 def action(c,data):
  operation=data.get('action');module=data.get('module')
- if operation=='writer':
-  with lock():
-   if WRITER is None:raise RuntimeError('写入网关不可用')
-   identity=data.get('device')
-   if identity is None:WRITER.revoke('administrator')
-   elif isinstance(identity,str) and len(identity)<=128:WRITER.grant(identity)
-   else:raise RuntimeError('Invalid device identity')
- elif operation in ('sync-pair','sync-pause','sync-unpair','sync-restore-copy'):
+ if operation in ('sync-pair','sync-pause','sync-unpair','sync-restore-copy'):
   if c.get('file_access',{}).get('mode')!='full_sync':raise RuntimeError('同步空间未配置')
   with lock():
    from nas_sync import pair,pause,unpair,restore_copy
@@ -576,8 +535,8 @@ def action(c,data):
   with lock():start(c,'all',enable_all=True)
  elif operation in ('start','stop','restart'):
   if module not in MODULES and module not in ('all','business'):raise RuntimeError('Invalid module')
-  if operation in ('stop','restart') and module in ('cloud','meta','tailscale','postgres','identity','all'):raise RuntimeError('管理与远程连接由主机维护，不能在网页中关闭')
-  if operation=='restart' and module in ('cloud','meta','tailscale','postgres','identity','all','business'):raise RuntimeError('Restart this infrastructure module through the host CLI')
+  if operation in ('stop','restart') and module in ('cloud','meta','postgres','identity','all'):raise RuntimeError('管理与远程连接由主机维护，不能在网页中关闭')
+  if operation=='restart' and module in ('cloud','meta','postgres','identity','all','business'):raise RuntimeError('Restart this infrastructure module through the host CLI')
   with lock():
    if operation in ('stop','restart'):stop(c,module)
    if operation in ('start','restart'):start(c,module)
@@ -612,7 +571,6 @@ class Agent(http.server.BaseHTTPRequestHandler):
    if self.path=='/sync/history':
     from nas_sync import history
     return self.reply(200,history(cfg()))
-   if self.path=='/writer':return self.reply(200,WRITER.snapshot())
    if self.path.startswith('/logs/') and self.path[6:] in MODULES:return self.reply(200,{'logs':logs(cfg(),self.path[6:])})
    self.reply(404,{'error':'not found'})
   except Exception as e:self.reply(503,{'error':str(e)})
@@ -630,18 +588,10 @@ def scheduler():
  last_backup_attempt=0
  last_mirror_attempt=0
  last_cloud_attempt=0
- last_certificate_attempt=-3600
  while True:
   try:
    c=cfg()
-   if WRITER and WRITER.active:
-    with lock():WRITER.monitor()
    now=datetime.datetime.now();last=read_state(c,'backup.json',{})
-   if c.get('sso',{}).get('prepared') and time.time()-read_state(c,'identity-certificate.json',{}).get('checked_at',0)>86400 and time.monotonic()-last_certificate_attempt>3600:
-    last_certificate_attempt=time.monotonic()
-    with lock():
-     from nas_sso import renew_certificate
-     renew_certificate(c)
    # Do not silently keep writing after the SSD disappears or ext4 aborts its journal.
    if mounted(c):
     try:
@@ -661,12 +611,9 @@ def scheduler():
   time.sleep(30)
 
 def main():
- global WRITER
  parser=argparse.ArgumentParser();parser.add_argument('command',choices=['start','stop','status','mount','unmount','backup','disk-backup','agent','logs','shutdown','wait-ready']);parser.add_argument('module',nargs='?',default='all');parser.add_argument('--purge-history',action='store_true');a=parser.parse_args();c=cfg()
  if a.purge_history and a.command not in ('backup','disk-backup'):raise RuntimeError('--purge-history only applies to backup')
  if a.command=='agent':
-  from nas_writer import Writer
-  WRITER=Writer(c,audit);WRITER.serve()
   path='/run/nas-control/control.sock';Path('/run/nas-control').mkdir(mode=0o750,exist_ok=True)
   if Path(path).exists():Path(path).unlink()
   with UnixServer(path,Agent) as server:

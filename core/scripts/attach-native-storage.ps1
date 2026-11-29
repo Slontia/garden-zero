@@ -3,8 +3,11 @@ param([Parameter(Mandatory=$true)][string]$ConfigFile,[string]$Distribution='Ubu
 $ErrorActionPreference='Stop'
 $config=Get-Content -LiteralPath $ConfigFile -Raw | ConvertFrom-Json
 if($config.data_storage.driver -ne 'btrfs'){return}
+$partition='/dev/disk/by-partuuid/'+$config.data_storage.partuuid
+& wsl.exe -d $Distribution --exec test -b $partition
+if($LASTEXITCODE -eq 0){return} # Already attached SATA/USB disks need no provider-specific action.
 $instance=$config.data_storage.usb_instance
-if(-not $instance -or $instance -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[^\\]+$'){throw 'Missing registered NAS USB identity'}
+if(-not $instance -or $instance -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[^\\]+$'){throw 'Attach the registered Btrfs partition first, or configure its USB instance for automatic attach.'}
 $usbipd=Get-Command usbipd -ErrorAction SilentlyContinue
 $exe=if($usbipd){$usbipd.Source}else{Join-Path $env:ProgramFiles 'usbipd-win\usbipd.exe'}
 if(-not(Test-Path -LiteralPath $exe)){throw 'USBIPD requires one-time Windows setup; no disk was changed'}

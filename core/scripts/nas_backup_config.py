@@ -20,7 +20,7 @@ def archive_config(c,destination):
   for resource in dict.fromkeys(path for app in APPS.values() for path in app.get('backup_state_paths',[])):
    check();resource=relative(resource);p=Path(c['host'])/resource
    if p.exists():tar.add(p,arcname='system/'+resource)
-  for directory in ('web','identity','scripts','tests','services','templates','host','docs','compose'):
+  for directory in ('web','scripts','tests','services','templates','host','docs','compose','integrations'):
    tar.add(Path(c['root'])/'core'/directory,arcname='core/'+directory,filter=lambda m:None if '__pycache__' in m.name else m)
   for filename in ('README.md','deploy.sh','start.sh','stop.sh','start.ps1','stop.ps1','.env.example','.gitignore','.gitattributes'):
    tar.add(Path(c['root'])/'core'/filename,arcname='core/'+filename)

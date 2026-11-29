@@ -35,12 +35,6 @@
     "id": "sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd",
     "architecture": "amd64"
   },
-  "TAILSCALE_IMAGE": {
-    "source": "tailscale/tailscale:v1.104.7",
-    "image": "tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4",
-    "id": "sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4",
-    "architecture": "amd64"
-  },
   "SYNCTHING_IMAGE": {
     "source": "syncthing/syncthing:2.1.7",
     "image": "syncthing/syncthing@sha256:2b71da7c0d0a91a6ae5285ad079226fecc0a365d08b27720e1f7037b018f7546",
@@ -63,12 +57,6 @@
     "source": "ghcr.io/goauthentik/server:2026.8.6",
     "image": "ghcr.io/goauthentik/server@sha256:da89d8338a3b1889800eb033fd61f8d43f7aa9a1c5a042cb5e03d891b1f0c56c",
     "id": "sha256:da89d8338a3b1889800eb033fd61f8d43f7aa9a1c5a042cb5e03d891b1f0c56c",
-    "architecture": "amd64"
-  },
-  "CADDY_IMAGE": {
-    "source": "caddy:2.11.9-alpine",
-    "image": "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
-    "id": "sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
     "architecture": "amd64"
   },
   "OPENLIST_IMAGE": {

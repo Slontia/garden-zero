@@ -1,0 +1,13 @@
+{
+    admin off
+    auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
+}
+# Configure each site's reachable hostname and explicitly chosen listen addresses.
+# For a public domain, automatic certificate issuance also needs ACME connectivity.
+device.example.ts.net {
+    bind 100.64.0.10 127.0.0.1
+    reverse_proxy 127.0.0.1:8080
+}

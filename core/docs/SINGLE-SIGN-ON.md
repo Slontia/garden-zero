@@ -19,9 +19,9 @@ Git 继续使用 SSH 公钥，Syncthing 继续设备配对，SMB 使用协议专
 
 ## 结构与边界
 
-认证归属 platform 基础服务，不增加首页应用行。新增 authentik server、worker 与内部 HTTPS 网关三个容器。仍只有一个生产 PostgreSQL，新增 `platform_auth` 数据库及同名非超级用户角色，与原应用数据库隔离。身份服务运行状态放 system，不写 data。
+认证归属 platform 基础服务，不增加首页应用行。NAS 内维护 authentik server 与 worker 两个认证容器；HTTPS 由独立反向代理提供。仍只有一个生产 PostgreSQL，新增 `platform_auth` 数据库及同名非超级用户角色，与原应用数据库隔离。身份服务运行状态放 system，不写 data。
 
-对设备的访问仍走私人 Tailscale Serve，新增同域 `/auth/` 路径，不开放 Funnel，不新增 tailnet 端口。Docker 网络内的域名别名指向 Caddy，使后端可以验证同一个 HTTPS issuer；其宿主端口仅绑定 loopback，不能改成 `0.0.0.0`。Caddy 使用 Tailscale 签发的真实证书，不关闭 TLS 校验。nas-agent 每日检查证书，变更时重新加载网关，失败进入运维审计并按小时重试；主机长期离线后应先检查证书再使用。
+身份服务不要求 Tailscale，也不申请接入证书或配置网络转发。外部 Caddy 提供同域 `/auth/` 与业务 HTTPS 入口；NAS 只配置 HTTPS origins。当前使用独立 Tailscale + Caddy，保留原 issuer 和访问端口，不开放 Funnel。容器通过显式 `remote_access.proxy_address`（当前为 Docker `host-gateway`）访问同一个可信 HTTPS issuer，继续验证证书；不将外部域名解析到已经退役的内部网关。公网或其他代理部署需填写实际可达的代理地址，不能禁用 TLS 校验。
 
 自有 OIDC 入口校验浏览器绑定的 state、PKCE、nonce、RSA 签名、issuer、audience、有效期和唯一 owner subject。身份提供方使用固定用户密码流程及失败声誉限制，应用提供方仅授权 owner，关闭开放注册。Meta 本地密码入口继续保留原有请求头保护、失败限速及会话吊销。
 

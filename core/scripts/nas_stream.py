@@ -4,7 +4,8 @@ Transport deliberately has no provider knowledge. No file-tree or history listin
 is required after repository initialization. Restore validates every object before
 returning plaintext; callers must receive into an isolated, unpublished target.
 """
-import base64,datetime,hashlib,hmac,json,os,re,secrets,sqlite3,zlib
+import base64,contextvars,threading,datetime,hashlib,hmac,json,os,re,secrets,sqlite3,zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -178,22 +179,62 @@ class Repository:
    journal.finish(ident);return committed
   if parent is not None and (not head or parent!=head['commit']):raise IntegrityError('Incremental parent must be the current committed resource')
   identity={'repository':self.id,'resource':resource,'producer':producer,'parent':parent,'previous':head['commit'] if head else None,'chunk_size':chunk_size}
+  progress=getattr(self.store,'progress',None)
+  if progress:progress.update(force=True,resource=resource,processed_bytes=0,verified_bytes=0,resumed_bytes=0,total_bytes=None)
   journal.begin(ident,identity);rolling=hashlib.sha256();count=0;size=0
-  while True:
-   buffer=bytearray()
-   while len(buffer)<chunk_size:
-    check();block=source.read(min(1024**2,chunk_size-len(buffer)))
-    if not block:break
-    buffer.extend(block)
-   if not buffer:break
-   check();data=bytes(buffer);rolling.update(data);size+=len(data)
-   if count>=MAX_PAGES*PAGE:raise IntegrityError('Stream exceeds manifest budget')
-   old=journal.chunk(ident,count)
-   if old:
-    if old!=(len(data),digest(data)):raise IntegrityError('Regenerated stream differs from acknowledged prefix')
-   else:
-    self.put('chunks/'+ident+'/'+str(count),data);journal.acknowledged(ident,count,data)
-   count+=1
+  # One upload on this thread overlaps one full authenticated readback.
+  # Only the owner thread touches SQLite; ACK follows successful verification.
+  from nas_backup_control import ACTIVE,Interrupted
+  abort=threading.Event();pending=None;pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='backup-readback')
+  parent_control=ACTIVE.get()
+  class ReadbackControl:
+   suspended=False
+   def check(self):
+    if abort.is_set():raise Interrupted('Backup pipeline aborted')
+    if parent_control:parent_control.check()
+   def __getattr__(self,name):return getattr(parent_control,name)
+  def verify(name,data):
+   token=ACTIVE.set(ReadbackControl())
+   try:
+    check()
+    if self.get(name,len(data))!=data:raise IntegrityError('Remote upload/download verification failed')
+   finally:ACTIVE.reset(token)
+  def drain():
+   nonlocal pending
+   if pending:
+    future,n,data=pending
+    future.result();check();journal.acknowledged(ident,n,data);pending=None
+    if progress:progress.update(force=True,verified_bytes=progress.row['verified_bytes']+len(data))
+  try:
+   while True:
+    buffer=bytearray()
+    while len(buffer)<chunk_size:
+     check()
+     if pending and pending[0].done():drain()
+     block=source.read(min(1024**2,chunk_size-len(buffer)))
+     if not block:break
+     buffer.extend(block)
+     if progress:progress.update(processed_bytes=size+len(buffer))
+    if not buffer:break
+    check();data=bytes(buffer);del buffer;rolling.update(data);size+=len(data)
+    if count>=MAX_PAGES*PAGE:raise IntegrityError('Stream exceeds manifest budget')
+    old=journal.chunk(ident,count)
+    if old:
+     if old!=(len(data),digest(data)):raise IntegrityError('Regenerated stream differs from acknowledged prefix')
+     if progress:progress.update(resumed_bytes=progress.row['resumed_bytes']+len(data),verified_bytes=progress.row['verified_bytes']+len(data))
+    else:
+     name='chunks/'+ident+'/'+str(count)
+     # Reject an already failed readback before starting another upload.
+     if pending and pending[0].done():drain()
+     self.store.put(name,self.codec.seal(name,data))
+     drain()
+     context=contextvars.copy_context()
+     pending=(pool.submit(context.run,verify,name,data),count,data)
+    count+=1
+   drain()
+   if progress:progress.update(force=True,total_bytes=size,processed_bytes=size)
+  finally:
+   abort.set();pool.shutdown(wait=True,cancel_futures=True)
   if not count:raise IntegrityError('Empty recovery stream refused')
   if journal.chunk(ident,count) is not None:raise IntegrityError('Regenerated stream was truncated')
   producer_result=finish();check();pages=[]

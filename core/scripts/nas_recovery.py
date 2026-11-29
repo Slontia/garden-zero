@@ -8,7 +8,7 @@ from nas_mirror import atomic
 WINDOW = 1800
 BACKOFF = (30, 120, 600)
 STABLE = 900
-SAFE_SERVICES = {'meta', 'tailscale'}
+SAFE_SERVICES = {'meta'}
 _DEFINITION = None
 
 
@@ -164,7 +164,7 @@ def tick(c, now=None):
         expected = set(s for module in selected if module != 'ml' or c.get('ml_enabled') for s in MODULES[module])
         state['services'] = {name: record for name, record in state['services'].items() if name in expected}
         specs = definition(c)['services']
-        priority = ['meta', 'tailscale', 'database', 'cache', 'authentik-server', 'authentik-worker', 'identity-gateway']
+        priority = ['meta', 'database', 'cache', 'authentik-server', 'authentik-worker']
         ordered = priority + sorted(expected - set(priority))
         for service in ordered:
             if service not in expected:

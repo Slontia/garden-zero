@@ -52,6 +52,8 @@ def summary(c):
             if any(a.get('account')==account['id'] for a in previous.get('accounts',[])):
                 row['backup']={k:previous.get(k) for k in ('state','last_success','source','error')}
         if row['backup'].get('state')=='running' and not process_alive(account.get('backup_job')):row['backup']['state']='interrupted'
+        from nas_backup_progress import current as backup_progress
+        if row['backup'].get('state')=='running':row['backup']['progress']=backup_progress(c,account)
         row['profile']={k:v for k,v in (account.get('profile') or {}).items() if k in ('name','nick_name','user_name','user_id')}
         if account['state'] in ('verifying','initializing'):
             row['state']='verifying' if verification_alive(account) else 'failed'

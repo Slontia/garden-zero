@@ -15,7 +15,12 @@ def specification(c):
     for key in ('uuid','partuuid'):
         if not isinstance(s.get(key),str) or not UUID.fullmatch(s[key]):raise RuntimeError('Invalid native data '+key)
     mount=Path(s['mount']);sub=s.get('subvolume','data')
-    if mount.parent!=Path('/run/nas') or mount.name!='storage' or not re.fullmatch(r'[a-z][a-z0-9_-]*',sub):raise RuntimeError('Unsafe native data mount configuration')
+    from nas_paths import absolute
+    mount=absolute(s['mount'],'data_storage.mount')
+    if len(mount.parts)<3 or mount in (Path('/mnt/c'),Path('/mnt/d')) or not re.fullmatch(r'[a-z][a-z0-9_-]*',sub):raise RuntimeError('Unsafe native data mount configuration')
+    for key in ('root','host','mount'):
+        if c.get(key) and Path(c[key])==mount:
+            raise RuntimeError('Data mount would hide deployment files: '+key)
     if Path(c['data'])!=mount/sub:raise RuntimeError('Native data path does not match registered subvolume')
     if not isinstance(s.get('partition_bytes'),int) or s['partition_bytes']<=0:raise RuntimeError('Native data partition size missing')
     return s,mount
@@ -41,7 +46,9 @@ def verify(c,*,writable=True):
     rows=json.loads(output(['findmnt','-J','--mountpoint',mount,'-o','SOURCE,FSTYPE,UUID,FSROOT,OPTIONS']))['filesystems']
     if len(rows)!=1:raise RuntimeError('Ambiguous native NAS mount')
     row=rows[0]
-    if row.get('fstype')!='btrfs' or row.get('uuid','').lower()!=s['uuid'] or row.get('fsroot')!='/':raise RuntimeError('Native NAS mounted filesystem identity mismatch')
+    if not isinstance(row.get('uuid'),str) or not row['uuid']:
+        raise RuntimeError('Native NAS device identity unavailable; storage may be disconnected')
+    if row.get('fstype')!='btrfs' or row['uuid'].lower()!=s['uuid'] or row.get('fsroot')!='/':raise RuntimeError('Native NAS mounted filesystem identity mismatch')
     if Path(row['source'].split('[')[0]).resolve()!=device(s):raise RuntimeError('Native NAS mounted partition mismatch')
     if writable and 'rw' not in row.get('options','').split(','):raise RuntimeError('Native NAS data filesystem is read-only')
     data=Path(c['data'])
@@ -52,6 +59,7 @@ def mount_data(c):
     s,mount=specification(c)
     if is_mounted(mount):return verify(c)
     actual=device(s)
+    if any(parent.is_symlink() for parent in mount.parents):raise RuntimeError('Native NAS mount has a linked parent')
     if mount.is_symlink() or (mount.exists() and any(mount.iterdir())):raise RuntimeError('Native NAS mountpoint is linked or nonempty')
     mount.mkdir(mode=0o750,parents=True,exist_ok=True)
     subprocess.run(['mount','-t','btrfs','-o','subvolid=5,nosuid,nodev',str(actual),str(mount)],check=True)

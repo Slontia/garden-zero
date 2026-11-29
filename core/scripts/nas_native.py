@@ -186,6 +186,8 @@ class Manager:
   update_account(self.c,ident,backup=record)
   try:
    with RcloneStore(self.c,account) as store:
+    from nas_backup_progress import Progress
+    store.progress=Progress(self.c,ident)
     repo=self.repo(account,store);journal=Journal(Path(self.c['host'])/'state/native-chunks.sqlite',namespace=repo.id)
     try:
      results={}
@@ -195,8 +197,8 @@ class Manager:
     finally:journal.close()
    event(self.c,'native-backup-success',ident,resources=record['resources']);return record
   except BaseException as error:
-   from nas_backup_control import Interrupted
-   record.update(state='interrupted' if isinstance(error,Interrupted) else 'failed',finished=now(),error=str(error),last_error=str(error),last_error_at=now())
+   from nas_backup_control import failed_record
+   record=failed_record(record,error)
    event(self.c,'native-backup-failed',ident,error=str(error));raise
   finally:
    update_account(self.c,ident,backup=record,**({'diagnosis_required':record['state']=='failed'} if record['state'] in ('failed','success') else {}));self.collect()

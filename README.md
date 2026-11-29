@@ -4,6 +4,8 @@
 
 零号庭院围绕「自己的数据，自己掌控」组织一套 Windows + WSL2 NAS 环境：用一个管理台连接相册、共享同步盘、文件浏览、Joplin 笔记和 Git，明确每个应用能读写哪些目录，并提供私人远程访问和备份恢复工具。
 
+项目面向不同计算机部署；当前 Windows + WSL2 是主要验证环境。源码、运行数据和用户数据位置可以分开配置，当前实例路径不作为通用要求。配置入口、已支持范围与新机初始化限制见 [部署配置](core/docs/DEPLOYMENT-CONFIGURATION.md)。
+
 > 当前是持续开发中的单实例项目，已在现有 Windows + WSL2 主机验证核心功能。新主机一键部署、异机恢复、云端备份尚未完成完整验收。
 
 **存储要求：用户数据盘需要使用原生 Btrfs 文件系统。** 数据库继续使用受管理的独立数据库存储；不把运行中的数据库目录当作普通文件同步。当前实例已启用 [Btrfs 增量网盘备份引擎](core/docs/BTRFS-CLOUD-BACKUP.md)；首次使用需要建立基线，旧 Restic 仓库继续保留。
@@ -16,7 +18,7 @@
 - **冲突可见、历史可追溯**：保留冲突副本和历史版本，支持查看及恢复副本。同步不替代备份，也不自动合并文档内容。
 - **数据归属清晰**：维护各数据路径的应用写入者与读取者，按规则核对容器实际挂载。同步盘允许多客户端编辑，由 NAS 上的 Syncthing 统一接收写入。
 - **应用与底层容器分开管理**：相册和智能检索属于同一应用；容器页另行展示所属应用、运行时间、CPU、内存和挂载路径。
-- **私人远程访问**：使用 Tailscale 和 HTTPS，不依赖公开管理端口。设备需要接入自己的 Tailscale 网络。
+- **可选接入方式**：NAS 不强依赖 VPN；可仅本机使用，也可经独立 HTTPS 反向代理访问。当前实例的 Tailscale 与 Caddy 独立运行，NAS 不调用其专属接口、不申请接入证书；公网接入由使用者显式配置。见 [接入层](core/docs/INGRESS.md)。
 - **可检查的存储和备份**：卷身份验证、数据库受控挂载、干净停机、一致性备份及独立恢复检查；独立磁盘增量镜像支持目标校验、断点续传和完整上一版保留，发起备份时可选择是否清理包含删除文件的历史。网盘通过只读 Btrfs 检查点发送文件增量，数据库采用独立在线基线与 WAL 恢复链，不生成完整本地副本、不停写应用；有界管理快照旧块、传输缓冲和日志，支持安全停止与云端历史，采用最终一致性，不承诺数据库与附件来自同一时刻。
 
 ## 内置应用
@@ -28,7 +30,7 @@
 | 网络共享 | SMB 只读挂载；网页浏览已集成在管理台文件页面 |
 | Joplin 笔记 | 手机与电脑离线写作，标签、图片及附件同步 |
 | Git SSH | 私人 Git 仓库访问 |
-| 基础服务 | 管理台、认证与 Tailscale 私人远程连接 |
+| 基础服务 | 管理台、认证与共享数据库；网络接入独立维护 |
 
 应用通过 Docker Compose 部署。PostgreSQL 作为共享基础服务，应用使用独立账户和数据库；缓存等专属依赖由对应应用管理，具体镜像定义见 [版本锁](core/templates/versions.lock.json)和 [Compose](core/compose/nas.yml)。
 
@@ -55,16 +57,19 @@ garden-zero/                  # Git 仓库根目录
 
 ## 部署前阅读
 
-当前实例环境：Windows、启用 systemd 的 WSL2、WSL 内原生 Docker Engine、经 USBIPD 原生接入的 Btrfs 数据 SSD。同一宿主仅支持一个实例。新环境初始化仍按源码部署文档的既有流程准备；原生物理盘转换需遵守单独的备份与身份验证步骤，不会在初始化时自动执行。
+当前主要验证环境为 Windows + WSL2；新部署统一使用终端向导，原生 Linux 不需要 Windows/USBIPD 准备步骤。宿主需要 systemd、Docker Engine/Compose 和已原生挂载的 Btrfs 数据分区；不自动格式化物理盘或重装共享环境。
 
 ```bash
-git clone git@github.com:Slontia/garden-zero.git /mnt/c/nas
-cd /mnt/c/nas
+git clone https://github.com/slontia/garden-zero.git
+cd garden-zero
+bash core/setup.sh --deploy
+# 仅查看计划，不创建文件：
+# bash core/setup.sh --check --data-mount /srv/garden-storage
 ```
 
-克隆源码不会自动创建账号、格式化磁盘或启动服务。已有 NAS 实例不要重复初始化。新环境请按 [源码部署与初始化边界](core/docs/SOURCE-DEPLOYMENT.md)逐步准备；实际配置由准备流程生成，不要直接把 `.env.example` 当作部署配置。
+向导选择数据盘、确认运行目录、设置一个管理密码。默认仅启动管理台、共享数据库与网盘连接基础服务，本机访问后在网页启用应用。高级目录、数据库容量及端口可覆盖；Windows 可用 `core/setup.ps1`。已有实例不要重复初始化，迁入还需要原有配置、凭据和数据库。[完整步骤及验收边界](core/docs/SOURCE-DEPLOYMENT.md)。
 
-初始化只允许处理经过核验的**全新镜像文件**，不格式化物理盘。Tailscale 授权、客户端依赖安装和设备本地目录选择仍需要使用者参与。浏览器直连本机 Syncthing 受浏览器权限与跨域配置约束；公司 VPN 是否与 Tailscale 共存需要自行验证。
+远程接入、统一登录、网盘扫码和设备配对可在基本部署完成后配置。当前仍未完成完整新机、原生 Linux 整机与异机恢复验收，不能把隔离测试称为通用一键部署已完成。
 
 ## 已部署实例的日常操作
 
@@ -106,6 +111,7 @@ python3 -B core/tests/verify-resources.py
 - [共享同步盘与文件接入](core/docs/FILE-ACCESS.md)
 - [部署与初始化](core/docs/SOURCE-DEPLOYMENT.md)
 - [日常运维](core/docs/OPERATIONS.md)
+- [独立 WSL SSH 与多设备公钥](core/docs/WSL-SSH.md)
 - [增量镜像备份](core/docs/MIRROR-BACKUP.md)
 - [阿里云盘与加密云端备份](core/docs/CLOUD-BACKUP.md)
 - [备份恢复验收](core/docs/RESTORE-ACCEPTANCE.md)

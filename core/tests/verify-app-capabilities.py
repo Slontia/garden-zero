@@ -17,7 +17,7 @@ def rejects(name,fn):
  raise AssertionError(name)
 modules={m:{'state':'ready','containers':[{'service':s,'state':'running','health':'healthy'} for s in services]} for m,services in n.MODULES.items()}
 apps=a.snapshot({},modules,{'ml_preference':True})
-check('six applications cover every registered service exactly once',len(apps)==6 and sorted(s for x in apps.values() for s in x['services'])==sorted(s for group in n.MODULES.values() for s in group))
+check('six applications cover NAS services and exclude external ingress',len(apps)==6 and sorted(s for x in apps.values() for s in x['services'])==sorted(s for module,group in n.MODULES.items() for s in group))
 check('log tabs expose registered per-application sources',{x['id'] for x in apps['immich']['log_sources']}=={'immich-server','cache','immich-machine-learning'})
 check('intelligence is a logical feature not a separate app',apps['immich']['features'][0]['id']=='intelligence' and 'ml' not in apps)
 modules['immich']={'state':'stopped','containers':[]};modules['ml']={'state':'stopped','containers':[]}

@@ -43,6 +43,28 @@ decorateIcons();wireBackupHelp();refresh();setInterval(refresh,3000);
 
 let cloudSession=null,cloudTimer=null,cloudBusy=false,cloudReauthorize=null,cloudGeneration=0;
 let pendingCloudActions=new Map(),deletingCloud=null;
+function progressBytes(value){if(!Number.isFinite(value)||value<0)return '未知';for(const [unit,base] of [['GiB',1073741824],['MiB',1048576],['KiB',1024]])if(value>=base)return (value/base).toFixed(1)+' '+unit;return Math.round(value)+' B'}
+function progressDuration(seconds){if(!Number.isFinite(seconds)||seconds<0)return '正在估算';const minutes=Math.max(1,Math.ceil(seconds/60));return minutes>=60?Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟':minutes+' 分钟'}
+function renderCloudProgress(info,progress){
+ const panel=node('div','','cloud-progress');panel.setAttribute('aria-label','备份进度');
+ if(!progress){panel.append(node('p','正在获取进度…','muted'));info.append(panel);return}
+ const resource=({data:'文件',database:'数据库',configuration:'系统配置'})[progress.resource]||'备份';
+ const exact=Number.isFinite(progress.total_bytes)&&progress.total_bytes>0?progress.total_bytes:null;
+ const total=exact||(Number.isFinite(progress.estimated_total_bytes)&&progress.estimated_total_bytes>0?progress.estimated_total_bytes:null);
+ const verified=Number.isFinite(progress.verified_bytes)?progress.verified_bytes:0;
+ panel.append(node('p',resource+' · 已处理 '+progressBytes(progress.processed_bytes)+' · 已校验 '+progressBytes(progress.verified_bytes),'cloud-progress-counts'));
+ const bar=node('progress');bar.setAttribute('aria-label',resource+'已校验进度');
+ if(total){bar.max=total;bar.value=Math.min(verified,exact?total:total*.99)}
+ else{bar.removeAttribute('value');bar.title='流总量尚未确定，暂不计算百分比和剩余时间'}
+ panel.append(bar);
+ if(total){
+  const estimate=node('p',(exact?'':'约 ')+Math.min(exact?100:99,Math.floor(100*verified/total))+'% · '+(Number.isFinite(progress.remaining_bytes)?'剩余约 '+progressBytes(progress.remaining_bytes):'仍在处理')+' · '+(progress.stale?'预计时间暂不可用':'预计剩余 '+progressDuration(progress.eta_seconds)),'muted cloud-progress-estimate');
+  const help=node('span','','backup-help');help.dataset.help='仅估算当前'+resource+'备份，包含上传与完整回读校验，不包含后续资源。容量估算使用文件系统现有统计，可能与备份流大小不同；时间按最近实际校验吞吐估算，会随网络变化。已校验量包含续传复用的数据。';estimate.append(help);panel.append(estimate);
+ }
+ const speed=kind=>progress.stale?'—':progressBytes(progress[kind+'_speed'])+'/s';
+ panel.append(node('p',progress.stale?'进度暂未更新，等待任务响应':'↑ 上传 '+speed('uploaded')+'　↓ 回读 '+speed('downloaded'),'muted cloud-progress-rates'));
+ info.append(panel);
+}
 function renderCloud(cloud={},blocked=false){
  const accounts=cloud.accounts||[],root=document.querySelector('#cloud-accounts');root.replaceChildren();
  for(const account of accounts){
@@ -50,17 +72,23 @@ function renderCloud(cloud={},blocked=false){
   const pending=pendingCloudActions.has(account.id),row=node('div','','cloud-account');row.dataset.account=account.id;
   const info=node('div','','cloud-account-info'),profile=account.profile||{},display=profile.nick_name||profile.name||profile.user_name||account.name;
   const heading=node('div','','cloud-account-heading'),automatic=account.auto_backup!==false;
-  const auto=node('button',automatic?'自动备份已开启':'自动备份已关闭','cloud-auto-status '+(automatic?'enabled':'disabled'));auto.disabled=pending||verifying||blocked;auto.setAttribute('aria-pressed',String(automatic));auto.onclick=()=>toggleCloudAuto(account.id,!automatic);
+  const auto=node('button',automatic?'已启用':'已停用','cloud-auto-status '+(automatic?'enabled':'disabled'));auto.disabled=pending||verifying||blocked;auto.setAttribute('aria-pressed',String(automatic));auto.setAttribute('aria-label',automatic?'自动备份已启用':'自动备份已停用');auto.title='自动备份开关；停用只影响后续任务，不中断当前备份';auto.onclick=()=>toggleCloudAuto(account.id,!automatic);
   heading.append(node('strong',display));
-  const warning=account.health?.message||account.error||account.backup?.last_error||(account.backup?.state==='failed'?account.backup.error:null);
-  if(warning){const help=node('span','','backup-help cloud-warning');help.dataset.help=warning+(verifying?'；后台正在检查，请稍后重新授权':'；点击重新授权');help.helpAction=()=>verifying?pageNotice('后台正在检查，请稍后重新授权'):openCloudAccount(account);heading.append(help)}
+  const warning=account.state==='ready'?null:account.health?.message||account.error;
+  if(warning){
+   const help=node('span','','backup-help cloud-warning');
+   help.dataset.help='连接检查异常：'+warning+(verifying?'；后台正在检查':'；后台将自动检查。如需更新授权，可点击扫码');
+   help.helpAction=()=>verifying?pageNotice('后台正在检查，请稍候'):openCloudAccount(account);
+   heading.append(help);
+  }
   if(verifying){const loading=spinner();loading.setAttribute('aria-label','后台检查中');heading.append(loading)}
-  heading.append(auto);info.append(heading);
+  info.append(heading);
   if(backing||verifying)info.append(node('p',verifying?'后台检查中':'备份中','muted'));
+  if(backing)renderCloudProgress(info,account.backup.progress);
   if(profile.user_name||profile.user_id){const help=node('span','','backup-help');help.dataset.help=[profile.user_name&&('用户名：'+profile.user_name),profile.user_id&&('用户 ID：'+profile.user_id)].filter(Boolean).join('；');heading.append(help)}
   info.append(node('p','上次成功备份：'+backupTime(account.backup?.last_success),'muted cloud-last-backup'));
   const actions=node('div','','actions cloud-account-actions');
-  const remove=node('button','删除','secondary danger');remove.disabled=verifying||pending||blocked;remove.onclick=()=>askCloudDelete(account);actions.append(remove);
+  const remove=node('button','删除','secondary danger');remove.disabled=verifying||pending||blocked;remove.onclick=()=>askCloudDelete(account);actions.append(auto,remove);
   row.append(info,actions);root.append(row);wireBackupHelp(row);
  }
  document.querySelector('#cloud-state').textContent='尚未连接网盘账号';document.querySelector('#cloud-state').hidden=accounts.length>0;

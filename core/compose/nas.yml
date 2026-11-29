@@ -46,6 +46,7 @@ services:
       timeout: 5s
       start_period: 10s
   authentik-server:
+    extra_hosts: ["${NAS_PUBLIC_HOST:-nas.invalid}:${NAS_PROXY_ADDRESS:-host-gateway}"]
     image: ${AUTHENTIK_IMAGE}
     profiles: [identity]
     command: server
@@ -67,6 +68,7 @@ services:
     cap_drop: [ALL]
     logging: *logging
   authentik-worker:
+    extra_hosts: ["${NAS_PUBLIC_HOST:-nas.invalid}:${NAS_PROXY_ADDRESS:-host-gateway}"]
     image: ${AUTHENTIK_IMAGE}
     profiles: [identity]
     command: worker
@@ -86,42 +88,12 @@ services:
     security_opt: ['no-new-privileges:true']
     cap_drop: [ALL]
     logging: *logging
-  identity-gateway:
-    ports: ['127.0.0.1:443:443', '127.0.0.1:8443:8443', '127.0.0.1:8444:8444', '127.0.0.1:8445:8445']
-    image: ${CADDY_IMAGE}
-    profiles: [identity]
-    restart: 'no'
-    environment: {NAS_PUBLIC_HOST: '${NAS_PUBLIC_HOST}'}
-    depends_on:
-      authentik-server: {condition: service_healthy}
-    networks:
-      default:
-        aliases: ['${NAS_PUBLIC_HOST}']
-    volumes:
-      - type: bind
-        source: ${NAS_HOST}/config/identity.Caddyfile
-        target: /etc/caddy/Caddyfile
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${NAS_HOST}/secrets/identity-tls
-        target: /credentials
-        read_only: true
-        bind: {create_host_path: false}
-    mem_limit: 96m
-    security_opt: ['no-new-privileges:true']
-    cap_drop: [ALL]
-    logging: *logging
-    healthcheck:
-      test: [CMD-SHELL, 'wget -qO- https://$${NAS_PUBLIC_HOST}/auth/-/health/ready/ >/dev/null']
-      interval: 15s
-      timeout: 5s
-      start_period: 20s
   meta:
+    extra_hosts: ["${NAS_PUBLIC_HOST:-nas.invalid}:${NAS_PROXY_ADDRESS:-host-gateway}"]
     <<: *web
     profiles: [meta]
     environment: {NAS_MODE: meta, NAS_PUBLIC_ORIGIN: "${NAS_PUBLIC_ORIGIN:-}", NAS_SSO_CONFIG: "${NAS_SSO_CONFIG:-}"}
-    ports: ['127.0.0.1:8080:8080']
+    ports: ['127.0.0.1:${NAS_META_PORT:-8080}:8080']
     volumes:
       - type: bind
         source: ${NAS_DATA}
@@ -149,6 +121,7 @@ services:
         read_only: true
         bind: {create_host_path: false}
   joplin:
+    extra_hosts: ["${NAS_PUBLIC_HOST:-nas.invalid}:${NAS_PROXY_ADDRESS:-host-gateway}"]
     profiles: [knowledge]
     image: ${JOPLIN_IMAGE}
     restart: 'no'
@@ -161,7 +134,7 @@ services:
       POSTGRES_DATABASE: joplin
       STORAGE_DRIVER: 'Type=Filesystem; Path=/data'
     env_file: ['${NAS_HOST}/config/joplin.env']
-    ports: ['127.0.0.1:8082:22300']
+    ports: ['127.0.0.1:${NAS_KNOWLEDGE_PORT:-8082}:22300']
     volumes:
       - type: bind
         source: ${NAS_DATA}/joplin
@@ -194,7 +167,7 @@ services:
       POSTGRES_INITDB_ARGS: --data-checksums
     volumes:
       - type: bind
-        source: /run/nas/database/postgres
+        source: ${NAS_POSTGRES_DATA}
         target: /var/lib/postgresql/data
         bind: {create_host_path: false}
       - type: bind
@@ -221,6 +194,7 @@ services:
       interval: 15s
       timeout: 5s
   immich-server:
+    extra_hosts: ["${NAS_PUBLIC_HOST:-nas.invalid}:${NAS_PROXY_ADDRESS:-host-gateway}"]
     profiles: [immich]
     image: ${IMMICH_SERVER_IMAGE}
     restart: 'no'
@@ -232,7 +206,7 @@ services:
       IMMICH_CONFIG_FILE: /config/immich.json
       TZ: Asia/Shanghai
     env_file: ['${NAS_HOST}/config/immich.env']
-    ports: ['127.0.0.1:2283:2283']
+    ports: ['127.0.0.1:${NAS_IMMICH_PORT:-2283}:2283']
     volumes:
       - type: bind
         source: ${NAS_DATA}/immich
@@ -269,35 +243,12 @@ services:
         bind: {create_host_path: false}
     logging: *logging
     healthcheck: {disable: false}
-  tailscale:
-    profiles: [tailscale]
-    image: ${TAILSCALE_IMAGE}
-    network_mode: host
-    command: [/usr/local/bin/tailscaled, --tun=userspace-networking, --statedir=/var/lib/tailscale, --socket=/var/run/tailscale/tailscaled.sock]
-    restart: 'no'
-    environment:
-      TS_STATE_DIR: /var/lib/tailscale
-      TS_USERSPACE: 'true'
-      TS_AUTH_ONCE: 'true'
-      TS_HOSTNAME: nas
-    volumes:
-      - type: bind
-        source: ${NAS_HOST}/state/tailscale
-        target: /var/lib/tailscale
-        bind: {create_host_path: false}
-    logging: *logging
-    mem_limit: 192m
-    healthcheck:
-      test: [CMD-SHELL, 'tailscale debug prefs >/dev/null']
-      interval: 15s
-      timeout: 5s
-      start_period: 15s
   syncthing:
     profiles: [syncthing]
     image: ${SYNCTHING_IMAGE}
     restart: 'no'
     environment: {PUID: '1000', PGID: '1000'}
-    ports: ['127.0.0.1:8384:8384', '127.0.0.1:22000:22000']
+    ports: ['127.0.0.1:${NAS_SYNCTHING_PORT:-8384}:8384', '${NAS_TCP_IPV4:-127.0.0.1}:${NAS_SYNC_DATA_PORT:-22000}:22000', '[${NAS_TCP_IPV6:-::1}]:${NAS_SYNC_DATA_PORT:-22000}:22000']
     volumes:
       - type: bind
         source: ${NAS_HOST}/state/syncthing
@@ -314,7 +265,7 @@ services:
     image: ${NAS_SERVICES_IMAGE}
     restart: 'no'
     environment: {NAS_MODE: git}
-    ports: ['127.0.0.1:2222:22']
+    ports: ['${NAS_TCP_IPV4:-127.0.0.1}:${NAS_GIT_PORT:-2222}:22', '[${NAS_TCP_IPV6:-::1}]:${NAS_GIT_PORT:-2222}:22']
     volumes:
       - type: bind
         source: ${NAS_DATA}/git
@@ -341,7 +292,7 @@ services:
     image: ${NAS_SERVICES_IMAGE}
     restart: 'no'
     environment: {NAS_MODE: smb}
-    ports: ['127.0.0.1:1445:445']
+    ports: ['${NAS_TCP_IPV4:-127.0.0.1}:${NAS_SMB_PORT:-1445}:445', '[${NAS_TCP_IPV6:-::1}]:${NAS_SMB_PORT:-1445}:445']
     volumes:
       - type: bind
         source: ${NAS_DATA}

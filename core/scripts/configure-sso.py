@@ -4,10 +4,12 @@ import sys
 sys.dont_write_bytecode=True
 import argparse,json,os,secrets,subprocess,urllib.request,xml.etree.ElementTree as ET
 from pathlib import Path
+from nas_ports import local as local_endpoint
 from nasctl import cfg,DOCKER,lock,compose,wait_services
 
 def configure(c):
- host=Path(c['host']);remote=json.loads((host/'state/remote.json').read_text());origin=remote['meta'];name=remote['name']
+ host=Path(c['host']);from nas_remote import endpoints
+ remote=endpoints(c);origin=remote['meta'];name=remote['name']
  account=json.loads((host/'secrets/joplin-user.json').read_text())
  users=json.loads(subprocess.check_output(DOCKER+['exec','nas-database-1','psql','-U','postgres','-d','immich','-Atc','SELECT json_agg(json_build_object(\'id\',id,\'email\',email)) FROM public."user" WHERE "isAdmin"=true AND "deletedAt" IS NULL'],text=True))
  if not users or len(users)!=1:raise RuntimeError('Exactly one existing Immich administrator is required; refusing ambiguous account binding')
@@ -44,12 +46,6 @@ def configure(c):
  ET.SubElement(descriptor,'{urn:oasis:names:tc:SAML:2.0:metadata}NameIDFormat').text='urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
  ET.SubElement(descriptor,'{urn:oasis:names:tc:SAML:2.0:metadata}AssertionConsumerService',Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST',Location=remote['knowledge']+'/api/saml',index='1')
  ET.ElementTree(sp).write(directory/'sp.xml',encoding='utf-8',xml_declaration=True)
- # Add only the new path; keep every existing private NAS route.
- current=json.loads(subprocess.check_output(DOCKER+['exec','nas-tailscale-1','tailscale','serve','status','--json'],text=True))
- web=current.get('Web',{}).get(name+':443',{}).get('Handlers',{})
- if web.get('/')!={'Proxy':'http://127.0.0.1:8080'}:raise RuntimeError('Unexpected management route; refusing replacement')
- if '/auth/' in web and web['/auth/']!={'Proxy':'http://127.0.0.1:9000/auth/'}:raise RuntimeError('Authentication route already belongs to another service')
- if '/auth/' not in web:subprocess.run(DOCKER+['exec','nas-tailscale-1','tailscale','serve','--bg','--yes','--https=443','--set-path=/auth/','http://127.0.0.1:9000/auth/'],check=True,stdout=subprocess.DEVNULL)
  c['sso']={**c.get('sso',{}),'owner_sub':report['owner_uuid'],'clients_prepared':True}
  (host/'config/config.json').write_text(json.dumps(c,indent=2)+'\n')
  (host/'state/sso-accounts.json').write_text(json.dumps({'state':'enabled_pending_acceptance' if c.get('sso',{}).get('enabled') else 'configured_pending_acceptance','owner_uuid':report['owner_uuid'],'immich_user_id':users[0]['id'],'joplin_email':account['email'],'joplin_user_id':joplin_users[0]['id'],'account_creation_disabled':True},indent=2)+'\n')
@@ -58,7 +54,7 @@ def configure(c):
 def app_request(host,path,data=None,token=None,method=None):
  headers={'Content-Type':'application/json'}
  if token:headers['Authorization']='Bearer '+token
- request=urllib.request.Request('http://127.0.0.1:2283/api'+path,data=json.dumps(data).encode() if data is not None else None,headers=headers,method=method)
+ request=urllib.request.Request(local_endpoint(json.loads((Path(host)/'config/config.json').read_text()),'immich','/api')+path,data=json.dumps(data).encode() if data is not None else None,headers=headers,method=method)
  try:
   with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=45) as response:return json.load(response)
  except urllib.error.HTTPError as error:

@@ -4,7 +4,7 @@ import sys
 sys.dont_write_bytecode=True
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-import io,tempfile,unittest
+import io,tempfile,unittest,threading
 from unittest.mock import patch
 from nas_stream import Repository,Journal,Missing,IntegrityError
 
@@ -42,6 +42,53 @@ class Tests(unittest.TestCase):
   with self.assertRaises(IntegrityError):Repository(self.store,b'x'*32,expected=self.repo.id)
   self.upload();self.store.objects['chunks/'+A+'/0']=self.store.objects['chunks/'+A+'/1']
   with self.assertRaises(IntegrityError):self.restored()
+ def test_upload_overlaps_full_readback_with_one_pending_chunk(self):
+  started=threading.Event();uploaded=threading.Event();original_get=self.store.get;original_put=self.store.put
+  active=[0];peak=[0]
+  def get(name,limit):
+   if name.startswith('chunks/'):
+    active[0]+=1;peak[0]=max(peak[0],active[0])
+    try:
+     if name.endswith('/0'):
+      started.set();self.assertTrue(uploaded.wait(3),'next upload did not overlap readback')
+     return original_get(name,limit)
+    finally:active[0]-=1
+   return original_get(name,limit)
+  def put(name,data):
+   if name=='chunks/'+A+'/1':
+    self.assertTrue(started.wait(3));self.assertIsNone(self.journal.chunk(A,0));uploaded.set()
+   if name=='chunks/'+A+'/2':self.assertIsNotNone(self.journal.chunk(A,0))
+   return original_put(name,data)
+  self.store.get=get;self.store.put=put
+  self.upload();self.assertEqual(peak[0],1);self.assertEqual(self.restored(),b'original payload'*9)
+ def test_failed_readback_never_acknowledges_or_publishes(self):
+  original=self.store.get
+  def get(name,limit):
+   if name=='chunks/'+A+'/0':raise OSError('readback failed')
+   return original(name,limit)
+  self.store.get=get
+  with self.assertRaisesRegex(OSError,'readback failed'):self.upload()
+  self.assertIsNone(self.journal.chunk(A,0));self.assertIsNone(self.repo.head('data'))
+  self.store.get=original;self.upload();self.assertEqual(self.restored(),b'original payload'*9)
+ def test_upload_failure_cancels_inflight_readback(self):
+  from nas_backup_control import check,Interrupted
+  started=threading.Event();stopped=threading.Event();original=self.store.get
+  def get(name,limit):
+   if name=='chunks/'+A+'/0':
+    started.set()
+    try:
+     while True:
+      check();stopped.wait(.01)
+    finally:stopped.set()
+   return original(name,limit)
+  put=self.store.put
+  def fail(name,data):
+   if name=='chunks/'+A+'/1':
+    self.assertTrue(started.wait(3));raise OSError('upload failed')
+   return put(name,data)
+  self.store.get=get;self.store.put=fail
+  with self.assertRaisesRegex(OSError,'upload failed'):self.upload()
+  self.assertTrue(stopped.is_set());self.assertIsNone(self.journal.chunk(A,0))
  def test_nonempty_foreign_destination_refused(self):
   store=Store();store.objects['foreign']=b'keep'
   with self.assertRaises(IntegrityError):Repository(store,PASSWORD,initialize=True)

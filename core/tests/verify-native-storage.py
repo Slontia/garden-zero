@@ -18,8 +18,8 @@ class Tests(unittest.TestCase):
  def test_invalid_uuid_refused(self):
   self.c['data_storage']['uuid']='../../wrong'
   with self.assertRaises(RuntimeError):s.specification(self.c)
- def test_foreign_mount_location_refused(self):
-  self.c['data_storage']['mount']='/mnt/f'
+ def test_filesystem_root_mount_location_refused(self):
+  self.c['data_storage']['mount']='/'
   with self.assertRaises(RuntimeError):s.specification(self.c)
  def test_wrong_active_path_refused(self):
   self.c['data']='/run/nas/storage/other'
@@ -35,6 +35,9 @@ class Tests(unittest.TestCase):
   with self.assertRaises(RuntimeError):self.check_row({**self.row,'fstype':'ext4'})
  def test_wrong_uuid_refused(self):
   with self.assertRaises(RuntimeError):self.check_row({**self.row,'uuid':P})
+ def test_disconnected_mount_null_uuid_has_actionable_error(self):
+  for value in (None,''):
+   with self.assertRaisesRegex(RuntimeError,'storage may be disconnected'):self.check_row({**self.row,'uuid':value})
  def test_wrong_subvolume_root_refused(self):
   with self.assertRaises(RuntimeError):self.check_row({**self.row,'fsroot':'/other'})
  def test_readonly_data_refused_for_writes(self):

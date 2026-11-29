@@ -1,57 +1,82 @@
-# 源码部署检查与初始化边界
+# 新环境部署与初始化边界
 
-当前支持 Windows + WSL2、原生 Docker Engine、一个 NAS 实例。宿主专属目录固定在 C:\nas，项目名、服务端口和 systemd 服务仍是单实例约定。共享 WSL 和 Docker 不迁移。当前实例已经初始化，不能重跑新建流程。
+统一入口是 `core/setup.sh`；Windows 可用薄封装 `core/setup.ps1`。首次配置在终端完成，不新增安装服务器、数据库或另一份长期配置。当前实例已经初始化，不要在其上执行全新部署。
 
-## 本轮已验证
+## 先准备宿主和数据盘
 
-- 从候选公开源码创建独立临时 Git 仓库，再实际 clone 到另一目录；不对当前工作仓库提交或推送。
-- Git 待提交路径、体积、私钥及常见令牌检查；clone 后 Python、Shell、PowerShell 语法检查。
-- 克隆的控制器发现配置属于另一个目录，立即拒绝控制现有 NAS。
-- Windows 准备入口从自身所在目录推导盘符和 NTFS 卷 GUID，不复制本机固定磁盘标识；`-CheckOnly` 不创建文件或目录、不修改 ACL/联接、不创建或格式化镜像。
-- Windows 新建入口若发现 C:\nas 已属于另一个 checkout，在修改任何文件前拒绝。
-- 初始化预检核对 Windows 准备记录、实际卷身份、部署目录和新镜像；拒绝旧配置、旧密钥、错误卷、其他目录的准备记录、未完成初始化记录，以及已有分配块的镜像。
-- 正向预检使用隔离的 64 GiB 空白稀疏测试文件，只调用计划函数，不调用 mkfs；测试文件随后已删除。生产配置和凭据指纹保持一致。
+需要 x86_64 Linux、运行中的 systemd、本机 Docker Engine 与 Compose，以及 `btrfs-progs`、`e2fsprogs`、`util-linux`、Python 3（含 cryptography 和 psycopg2）。安装器检查依赖但不会重装、重启共享 Docker/WSL，或自动修改代理。安装、网络下载和操作系统本身的准备由使用者控制。
 
-验收脚本：`core/tests/verify-source-clone.py`。本机证据：`system/runtime/acceptance/source-clone.json`。运行会在忽略目录保留独立源码副本与脱敏报告；不会启动第二个 NAS 或提交当前仓库。
+数据盘须已是原生 Btrfs **分区**，以顶层子卷 `subvolid=5` 挂载，带稳定 UUID、PARTUUID；目前只支持单设备文件系统。向导可列出已挂载 Btrfs 顶层目录供选择，不猜测 Windows 盘符或自行格式化物理盘。
 
-## 新环境准备入口
+Windows + WSL2 还需启用 systemd、完成磁盘原生接入。USB 方案的 USBIPD 安装和首次共享由管理员一次性完成；NAS 不自动提权或绑定新设备。WSL 已能看到正确分区时，启动不要求必须经过 USBIPD；若能识别 USB 的 vendor/product/serial，初始化会保存自动 attach 所需实例身份。原生 Linux 无需这些 Windows 步骤。
 
-以下流程仅说明目前已有的准备/初始化接口，不代表完整部署已能一键执行。在新主机正式部署前，仍需完成下节列出的安装流程与完整验收。
+## 一个入口，默认值可用
 
-1. 将源码放在 NAS SSD 的 NTFS 卷上，不能放在 C: 或网络共享路径。先在 PowerShell 执行只读检查：
+从源码仓库根目录运行：
+
+```bash
+bash core/setup.sh --deploy
+```
+
+终端选择数据盘挂载点、确认 system 运行目录（默认 `<仓库>/system`），设置管理员密码，再确认显示的计划。自动生成内部密钥和数据库凭据，创建数据子卷、应用目录及数据库文件，复用 `core/deploy.sh` 构建/获取锁定镜像、安装服务并等待管理台实际就绪。首次只开启管理台、共享数据库与网盘连接基础服务；应用在网页中按需启用，机器学习默认不启动。
+
+默认仅本机访问 `http://127.0.0.1:8080`。远程访问、HTTPS、统一登录、网盘扫码和客户端配对属于后续可选配置；NAS 不代替外部接入层申请证书或登录 Tailscale。
+
+先只读预览，适用于自动化和审查：
+
+```bash
+bash core/setup.sh --check --data-mount /srv/garden-storage
+```
+
+预览不要求密码，不创建目录、镜像或密钥。`--apply` 显式执行创建；自动化可用 `--password-stdin`，密码不能放命令行参数。不要通过命令历史写入真实密码。
+
+高级选项仍走同一入口，例如：
+
+```bash
+bash core/setup.sh --check \
+  --host /var/lib/garden-zero \
+  --data-mount /srv/garden-storage \
+  --subvolume data \
+  --database-image /var/lib/garden-zero/databases/postgres/postgres.img \
+  --database-mount /run/garden-database \
+  --image-gib 64 \
+  --ports '{"meta":18080,"knowledge":18082}'
+```
+
+`--backup-root` 可设置备份工作目录；端口名及默认值在 `nas_ports.py`，所有值须唯一且在 1..65535。数据子卷必须尚不存在；已有目录即使为空也不会自动接管。数据库采用新建稀疏 ext4 镜像，默认逻辑上限 64 GiB，可选 8..1024 GiB，不会立即占满逻辑容量。启动仍检查实际空间余量。
+
+Windows 入口：
 
 ```powershell
-.\core\scripts\prepare-windows-host.ps1 -CheckOnly
+.\core\setup.ps1 -DataMount /srv/garden-storage -Deploy
+# 只读预览，自定义运行目录：
+.\core\setup.ps1 -DataMount /srv/garden-storage -HostDirectory C:\GardenZero\system -CheckOnly
 ```
 
-2. 核对输出的 checkout、盘符、NTFS 与卷身份。只有确认是全新环境，才执行 `-CreateDatabaseImage`；可额外提供 `-ExpectedVolumeGuid` 锁定选定卷。准备工具默认仅创建排他新建的 `C:\nas\system\databases\immich\postgres.img`，不格式化物理盘。Windows 准备记录放在 `C:\nas\system\state\prepared-host.json`，禁止照抄其他主机记录。
-3. WSL 中先执行只读预检，成功才允许正式初始化：
+独立运行目录初始化后，后续命令通过唯一配置文件定位：
 
 ```bash
-sudo -n nsenter -t "$(pidof dockerd)" -m -- python3 core/scripts/initialize.py --dry-run
+NAS_HOST_CONFIG=/var/lib/garden-zero/config/config.json bash core/start.sh
+NAS_HOST_CONFIG=/var/lib/garden-zero/config/config.json bash core/deploy.sh --check
 ```
 
-4. 正式初始化只接受准备好的全新、64 GiB、零分配、单硬链接普通镜像文件，先落下排他初始化标记，再在镜像文件内创建 ext4。凭据排他创建；中断后需要检查现场，不自动重试覆盖。现有生产实例预检会明确拒绝，这是预期保护。
+## 初始化与继续部署分开
 
-## 当前可执行的安装链路
-
-完成 Windows 准备和安全初始化后，`bash core/deploy.sh --check` 默认只读检查。新环境的后续安装入口为：
+不使用 `--deploy` 时，向导只初始化并输出下一步命令。初始化成功后若下载或部署失败，保留配置与密钥，修复依赖后用现有入口继续：
 
 ```bash
-bash core/deploy.sh --apply --build --fetch --start --register-login
+NAS_HOST_CONFIG=/var/lib/garden-zero/config/config.json \
+  bash core/deploy.sh --apply --build --fetch --start
 ```
 
-它构建本地镜像、仅按摘要拉取远端镜像、写入本机环境、预生成带认证且零同步目录的 Syncthing、保留既有凭据与 Git 密钥、安装源码中的 systemd/宿主工具并核对登录任务。已有不同文件会拒绝覆盖，经过审查的宿主工具更新使用 `--allow-host-update`。当前实例已实际执行安装入口并通过隔离服务准备验证，不应为重复验收重新初始化。
+仅 WSL 可选 `--register-login` 注册当前用户的低权限 Windows 登录任务；原生 Linux 使用 systemd。Btrfs 网盘能力在已选基础服务就绪后准备；没有云盘账号不会上传。云端版本仍为资源之间最终一致性，不代表整套应用同一事务时刻。
 
-默认数据库文件在 C:\nas\system\databases\immich，准备记录写入明确的 `image_wsl`；初始化仅接受固定内部路径下全新的镜像文件；当前 USB 主机不支持在 SSD 上运行数据库。只读预检和新文件防覆盖原则保持不变。Tailscale 新节点仍需用户登录授权；已配置节点再次运行远程配置会保留验收记录，并把域名同步到实际 Meta 环境。
+## 防覆盖与恢复
 
-## 尚未完成
+- 现有配置、非空运行目录、已有 data 目录或数据库文件均拒绝全新初始化；同宿主已有 NAS 单元/容器时也拒绝第二次安装。
+- 完成核对后才排他创建数据库普通文件，并保持文件描述符直到 mkfs 完成，避免路径被替换成别的文件或物理设备。Windows 新文件先设稀疏属性并检查实际分配，运行目录/外置数据库新文件设置私有 ACL。
+- 初始化开始先保存标记；中断保留现场，不自动删除、覆盖或重新初始化。部署阶段失败不重建数据库。
+- 迁入已有 NAS 不能用全新向导。需保留 data、system 中的数据库、配置和凭据，依照恢复文档检查，再显式适配新主机的卷身份和路径；重新克隆源码不等于恢复实例。
+- 同宿主多实例仍不支持，控制 socket 和 systemd 单元仍是单实例约定。可配置路径/端口和隔离测试，不等于完成原生 Ubuntu 整机部署、Windows 新机或异机恢复验收。
 
-完整新主机从零启停/恢复未通过，步骤 37 保持部分验收。固定端口/项目/控制 socket 不支持同宿主第二实例并行。Linux 适配、异机接续及长期负载分别验收。
-
-Docker daemon 的 WSL NAT 代理已按启动时网关持久配置；实际固定摘要 GHCR 拉取通过，Docker Hub 端点仍出现 TLS EOF，尚待网络排查。已有缓存镜像运行正常，不能把缓存齐全当作新机可下载全部依赖。离线更新管理镜像可显式使用已验证的本地 `NAS_WEB_BASE_IMAGE`，默认 Dockerfile 仍固定 Python 基础摘要。
-
-
-### 完整同步空间
-
-当前用户选择多设备完整同步，初始化默认 file_access.mode=full_sync，避免重新开放独占 SMB 写入。首次应用启动后需显式执行共享准备：停止 nas-agent，运行 `sudo -n python3 core/scripts/configure-sync.py --apply`，再启动 nas-agent。该步骤准备 shared、版本保留和私人 22000 传输，Mac 安装/设备配对与本地位置仍由客户端完成。已有配置只通过显式迁移，不由 initialize 覆盖。仅对已验证的当前 NAS 实例声明结果；完整新机部署验收仍未完成。
+隔离验证见 `core/tests/verify-setup.py`、`verify-setup-ports.py`、`verify-setup-browser.ps1`、`verify-source-clone.py`。它们不格式化物理盘或重新初始化当前实例；真实文件系统夹具只使用临时小型普通文件。

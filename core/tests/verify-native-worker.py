@@ -34,6 +34,15 @@ class Tests(unittest.TestCase):
   def backup(account):self.success(account);cancel(self.c,self.row['id'])
   with self.assertRaises(Interrupted):self.run_job(backup)
   self.assertEqual(self.visited,['first']);accounts=cloud.metadata(self.c)['accounts'];self.assertEqual(accounts[0]['backup']['state'],'success');self.assertEqual(accounts[1]['backup']['state'],'interrupted');self.assertEqual(status(self.c)['operation']['state'],'interrupted')
+ def test_cancellation_does_not_become_warning_or_erase_real_failure(self):
+  from nas_backup_control import failed_record
+  empty=failed_record({'last_success':'prior'},Interrupted('cancelled'))
+  self.assertEqual(empty['state'],'interrupted');self.assertNotIn('last_error',empty)
+  prior=failed_record({'last_error':'network failure','last_error_at':'earlier'},Interrupted('cancelled'))
+  self.assertEqual(prior['last_error'],'network failure');self.assertEqual(prior['last_error_at'],'earlier')
+  def backup(account):cancel(self.c,self.row['id']);raise Interrupted('cancelled')
+  with self.assertRaises(Interrupted):self.run_job(backup)
+  self.assertTrue(all(not a['backup'].get('last_error') for a in cloud.metadata(self.c)['accounts']))
  def test_backup_holds_shared_lifecycle_but_excludes_shutdown(self):
   def backup(account):
    with (self.root/'lifecycle.lock').open('a') as application:

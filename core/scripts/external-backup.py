@@ -84,7 +84,8 @@ def cloud(c,operation,identifiers=None,automatic=False):
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('target',choices=['cloud','hdd']);parser.add_argument('operation',choices=['init','backup','check','snapshots']);parser.add_argument('--purge-history',action='store_true');parser.add_argument('--account',action='append');parser.add_argument('--automatic',action='store_true');args=parser.parse_args()
  if args.purge_history and (args.target!='hdd' or args.operation!='backup'):raise RuntimeError('--purge-history is only valid for an HDD backup')
- c=json.loads(Path('/mnt/c/nas/system/config/config.json').read_text());state=Path(c['host'])/'state'/(args.target+'-backup.json')
+ from nasctl import cfg
+ c=cfg();state=Path(c['host'])/'state'/(args.target+'-backup.json')
  previous=json.loads(state.read_text()) if state.exists() else {};record={'state':'running','operation':args.operation,'started':datetime.datetime.now(datetime.timezone.utc).isoformat(),'last_success':previous.get('last_success')}
  atomic(state,record)
  from nas_backup_history import begin,finish

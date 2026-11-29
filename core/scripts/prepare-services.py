@@ -46,6 +46,9 @@ def prepare_syncthing(c,versions):
  tree.write(xml,encoding='utf-8',xml_declaration=True)
  validate_syncthing(stage)
  if target.exists():target.rmdir()  # Only the verified empty target; never remove old state.
+ # Image runs as the declared state owner on native POSIX filesystems.
+ for path in (stage,*stage.iterdir()):os.chown(path,1000,1000)
+ stage.chmod(0o750)
  stage.rename(target)
  return {'authentication':'bcrypt','folders':0,'identity':'new'}
 

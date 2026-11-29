@@ -1,0 +1,28 @@
+# Standalone ingress stack. NAS application lifecycle does not manage this project.
+name: garden-zero-access
+services:
+  tailscale:
+    image: ${TAILSCALE_IMAGE:?Provide a validated digest-pinned Tailscale image}
+    network_mode: host
+    restart: unless-stopped
+    command: [/usr/local/bin/tailscaled, --tun=tailscale0, --statedir=/var/lib/tailscale, --socket=/var/run/tailscale/tailscaled.sock]
+    devices: [/dev/net/tun:/dev/net/tun]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, FOWNER, DAC_OVERRIDE]
+    volumes:
+      - type: bind
+        source: ${TAILSCALE_STATE:?Provide an existing private state directory}
+        target: /var/lib/tailscale
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${TAILSCALE_SOCKET_DIR:?Provide a private socket directory}
+        target: /var/run/tailscale
+        bind: {create_host_path: false}
+    mem_limit: 192m
+    healthcheck:
+      test: [CMD-SHELL, 'tailscale debug prefs >/dev/null']
+      interval: 15s
+      timeout: 5s
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: '2'}

@@ -2,6 +2,10 @@
 
 本手册针对 Windows + WSL2 中当前实例，不构成新主机部署或跨架构认证。入口、账号文件和数据位置见仓库 README；不要把账号文件复制到聊天或公共仓库。
 
+## 独立接入组件
+
+Tailscale 与 Caddy 分别位于独立 `garden-zero-access`、`garden-zero-proxy` Compose 项目，组合启动为 `private-access.service`。NAS start/stop、自动恢复与证书任务不管理它们；NAS 只读取通用 external HTTPS 地址。当前保留原设备身份、域名与业务端口，全部 Serve 已清除；HTTP/HTTPS 由 Caddy 提供，原始 TCP 通过配置指定 IP 的 Docker 端口直接发布。见 [接入层](INGRESS.md)。网络身份与代理配置需独立保护；NAS 配置备份不捕获整个设备身份目录。
+
 ## 原生 Btrfs 实例
 
 当前代码与运行数据位于 `C:\nas`，数据 SSD 由 USBIPD 接入 WSL，数据子卷挂载为 `/run/nas/storage/data`，不再使用 D 盘的 NTFS 目录。核对实际配置中的 `data_storage`，不要根据设备字母猜盘。历史 NTFS 故障记录仅供参考。
@@ -198,3 +202,5 @@ WSL 中 chronyd 可能以 `-x` 只读模式运行，`chronyc makestep` 失败不
 ## 在线网盘备份取代每日停写计划
 
 当前网盘使用 schema 5 在线版本备份，自动任务约五分钟一轮，不再使用每日时间、时区和最长停写配置，也不调用停写复制流程。业务应用不停止；数据库单独在线导出，原始 data 只读直传。`state/cloud-online.json` 记录在线准备阶段，临时元数据位于 runtime/online-backup-*，结束后回收；历史记录标记最终一致性，不能当作严格一致的应用恢复点。旧本地备份/工作副本需另行核验清理，不自动删除。网关/数据库关闭时自动任务暂缓，手动任务明确报错，不启用用户关闭的服务。停止本轮在线任务会延后自动重试 30 分钟。
+
+原生 USB 数据卷掉线后，挂载记录可能仍存在但 findmnt 的 UUID 为空，并伴随 Btrfs forced readonly；这不是可以直接解除的容量保护。保留保护与故障证据，先恢复设备识别，核对卷身份，再在全部消费者释放后正常卸载并进行只读离线检查；不得以重新挂载为读写、清除保护或 btrfs check --repair 代替排查。USB 枚举失败时先区分 Windows 识别、USBIPD 接入和 WSL 块设备三个层次。

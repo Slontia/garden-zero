@@ -1,0 +1,9 @@
+# Optional local certificate-provider integration; the base proxy supports public domains.
+services:
+  caddy:
+    volumes:
+      - type: bind
+        source: ${TAILSCALE_SOCKET_DIR:?Provide the daemon socket directory}
+        target: /var/run/tailscale
+        read_only: true
+        bind: {create_host_path: false}

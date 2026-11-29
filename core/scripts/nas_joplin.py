@@ -3,6 +3,7 @@ import sys
 sys.dont_write_bytecode=True
 import json,os,secrets,urllib.request,urllib.parse
 from pathlib import Path
+from nas_ports import local as local_endpoint
 
 def prepare(c):
  marker=Path(c['host'])/'state/joplin-account.json'
@@ -13,7 +14,7 @@ def prepare(c):
   headers={'Host':authority,'Content-Type':'application/json'}
   if token:headers['X-API-AUTH']=token
   payload=json.dumps(data).encode() if data is not None else None
-  r=urllib.request.Request('http://127.0.0.1:8082'+path,data=payload,headers=headers,method=method)
+  r=urllib.request.Request(local_endpoint(c,'knowledge','')+path,data=payload,headers=headers,method=method)
   with op.open(r,timeout=30) as response:
    raw=response.read();return json.loads(raw) if raw else None
  adminfile=host/'secrets/joplin-admin.json';userfile=host/'secrets/joplin-user.json'
