@@ -4,7 +4,7 @@ USER 0
 WORKDIR /app
 COPY requirements.txt /app/
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt
-COPY app.py oidc.py connect.js meta.css navigation.html management.js dashboard.html dashboard.js backups.html backups.js containers.html containers.js logs.html logs.js /app/
+COPY app.py oidc.py account_entry.py connect.js meta.css navigation.html management.js dashboard.html dashboard.js accounts.js backups.html backups.js containers.html containers.js logs.html logs.js /app/
 USER 1000:0
 EXPOSE 8080
 HEALTHCHECK --interval=20s --timeout=5s --start-period=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"

@@ -1,6 +1,6 @@
 # 单人统一登录
 
-零号庭院采用 authentik 提供单人身份：日常登录只输入密码，内部固定为 owner。首次部署沿用原管理密码，身份服务创建后不会因重复配置重设密码。管理台与文件浏览使用 OIDC，Immich 使用原生 OIDC，Joplin 使用原生 SAML；这不是给各应用设置相同密码。
+零号庭院采用 authentik 提供单管理员身份（相册可另建受管理的独立应用身份）：日常登录只输入密码，内部固定为 owner。首次部署沿用原管理密码，身份服务创建后不会因重复配置重设密码。管理台与文件浏览使用 OIDC，Immich 使用原生 OIDC，Joplin 使用原生 SAML；这不是给各应用设置相同密码。
 
 ## 使用
 
@@ -23,7 +23,7 @@ Git 继续使用 SSH 公钥，Syncthing 继续设备配对，SMB 使用协议专
 
 身份服务不要求 Tailscale，也不申请接入证书或配置网络转发。外部 Caddy 提供同域 `/auth/` 与业务 HTTPS 入口；NAS 只配置 HTTPS origins。当前使用独立 Tailscale + Caddy，保留原 issuer 和访问端口，不开放 Funnel。容器通过显式 `remote_access.proxy_address`（当前为 Docker `host-gateway`）访问同一个可信 HTTPS issuer，继续验证证书；不将外部域名解析到已经退役的内部网关。公网或其他代理部署需填写实际可达的代理地址，不能禁用 TLS 校验。
 
-自有 OIDC 入口校验浏览器绑定的 state、PKCE、nonce、RSA 签名、issuer、audience、有效期和唯一 owner subject。身份提供方使用固定用户密码流程及失败声誉限制，应用提供方仅授权 owner，关闭开放注册。Meta 本地密码入口继续保留原有请求头保护、失败限速及会话吊销。
+自有 OIDC 入口校验浏览器绑定的 state、PKCE、nonce、RSA 签名、issuer、audience、有效期和唯一 owner subject。身份提供方使用固定用户密码流程及失败声誉限制，管理、文件与笔记提供方仅授权 owner；相册可通过下述受管理账号能力授权独立身份，关闭开放注册。Meta 本地密码入口继续保留原有请求头保护、失败限速及会话吊销。
 
 管理台退出会吊销本地会话，并进入身份提供方的退出流程，不把 ID token 放入 URL，退出完成后进入登录入口；不改变应用启停。**它不保证已登录的第三方应用、其他浏览器或手机同步会话同时退出。** 停用设备时应同时撤销对应应用会话或 Tailscale 设备授权。不能把 SSO 退出描述成全局远程擦除。
 
@@ -50,3 +50,17 @@ sudo -n python3 -B core/scripts/configure-sso.py --rollback
 真实 iPhone、Android 应用首次登录仍需使用者安装后验收；浏览器及协议测试不等于真实手机客户端通过。
 
 上游参考：[Joplin SAML 配置](https://joplinapp.org/help/apps/server/saml/)、[Immich OAuth](https://docs.immich.app/administration/oauth/)、[authentik 文档](https://docs.goauthentik.io/)。版本以仓库镜像锁为准。
+
+## 应用内的多个相册身份
+
+管理台仍只有一个管理员。Immich 展开区的账号管理通过应用注册的 `accounts` 能力接入，不建立 NAS 多用户角色体系。管理员只需填写显示名称即可创建账号：系统分配不可碰撞的内部邮箱、创建无可用密码的独立 authentik 身份，再通过 Immich 管理 API 创建普通用户。该身份仅授权对应的相册提供方，不能取得 Meta、文件或笔记授权；既有 owner 的 subject、邮箱映射和应用用户 ID 保持原样。关闭开放注册，已有的独立应用账号不会被自动接管。
+
+创建及删除跨越两个系统，以 `system/state/app-accounts/` 中的私有原子日志记录中间状态；失败可继续创建或重试删除，不能将只完成一侧的操作显示为成功。独立管理 API Key 仅存放在 system/secrets，限定用户管理权限，不返回网页，也不进入第三方业务容器。密钥、身份数据库及账号映射均参与既有配置/数据库备份。
+
+“进入相册”由已经登录的 NAS 管理员授权。后端生成 60 秒、一次性 authentik FlowToken，使用有过期及用户活动状态检查的专用登录流程，随后进入 Immich 正常的 OAuth 授权和 PKCE 回调。网页不会收到管理 API Key、用户密码或 Immich 会话令牌；OAuth state/verifier 通过应用 origin 的受绑定交接，在应用主机下用 HttpOnly cookie 交付，并清理旧相册浏览器登录。管理台与相册可使用不同子域名或端口；代理须将相册的 `/__garden/account-entry/*` 原样转发到管理服务，通过原管理会话批准、目标浏览器 nonce 和一次性消费保护交接，不共享父域 cookie、不放宽 CORS。部署与验收边界见 [自有域名](CUSTOM-DOMAIN.md)。短时登录链接具有授权能力，不应复制给别人。
+
+同一浏览器配置中的相册 cookie 与统一认证身份会随切换更新，其他已打开相册页应刷新；不承诺每个标签独立身份。原管理会话不改变，需恢复默认身份时可从账号列表进入受保护的原账号。已有手机客户端会话不会自动切换；手机首次仍需官方客户端的 OIDC 授权，浏览器验证不能代替 iPhone/Android 实机验收。需要同时使用多个身份时，使用独立浏览器配置。
+
+删除必须二次确认：先禁用该账号的认证身份并撤销其身份会话和未用登录票据，再调用 Immich 延迟删除（非 force）。该账号自己的照片、相册和关联数据按 Immich 的删除保留期清理，不影响其他账号所有的原件；此前已下载或缓存的数据不能远程收回。回收期内可恢复，恢复先完成应用侧再启用身份。原管理员及非本入口创建的账号均保护为不可删除。已清理账号的映射保留为审计记录，认证身份保持禁用；不能靠同名重建复用旧身份。
+
+上游：[Immich 用户管理](https://docs.immich.app/administration/user-management/)、[OAuth](https://docs.immich.app/administration/oauth/)。实现优先使用正式应用 API；authentik 登录计划由其自身管理 shell 与原生 FlowToken/登录阶段生成，不编写自有 OIDC 签名服务。

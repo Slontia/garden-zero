@@ -12,7 +12,7 @@
 
 ## 特点
 
-- **单人统一登录**：管理台、文件浏览、相册与笔记共享身份，关联原账户；客户端首次授权后同步，无需分别记忆应用密码。协议差异与应急入口见 [统一登录](core/docs/SINGLE-SIGN-ON.md)。
+- **单人统一登录**：管理台、文件浏览、相册与笔记使用统一认证，关联原账户；相册可在管理台创建独立身份、免密进入及删除恢复；客户端首次授权后同步，无需分别记忆应用密码。协议差异与应急入口见 [统一登录](core/docs/SINGLE-SIGN-ON.md)。
 - **统一控制台**：应用、文件、备份、容器、日志各有独立页面。应用按完整行展示，可展开查看用途、目录权限和子功能；点击状态控制启停。登录不改变原来的运行选择。
 - **离线可用的共享同步盘**：设备保存完整本地副本，断网仍可读写，连接恢复后通过 Syncthing 同步。管理台引导绑定本机目录，减少手动复制设备 ID 的操作。
 - **冲突可见、历史可追溯**：保留冲突副本和历史版本，支持查看及恢复副本。同步不替代备份，也不自动合并文档内容。
@@ -112,6 +112,7 @@ python3 -B core/tests/verify-resources.py
 - [部署与初始化](core/docs/SOURCE-DEPLOYMENT.md)
 - [日常运维](core/docs/OPERATIONS.md)
 - [独立 WSL SSH 与多设备公钥](core/docs/WSL-SSH.md)
+- [自有子域名与私网 HTTPS](core/docs/CUSTOM-DOMAIN.md)
 - [增量镜像备份](core/docs/MIRROR-BACKUP.md)
 - [阿里云盘与加密云端备份](core/docs/CLOUD-BACKUP.md)
 - [备份恢复验收](core/docs/RESTORE-ACCEPTANCE.md)

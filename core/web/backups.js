@@ -38,32 +38,18 @@ function wireBackupHelp(root=document){
   button.onkeydown=event=>{if(event.key==='Escape'){help.dataset.dismissed='true';event.stopPropagation()}};button.onfocus=button.onmouseenter=()=>{delete help.dataset.dismissed;const rect=button.getBoundingClientRect(),width=Math.min(300,innerWidth-32);tip.style.left=Math.max(16,Math.min(rect.left,innerWidth-width-16))+'px';tip.style.top=Math.max(12,Math.min(rect.bottom+8,innerHeight-tip.getBoundingClientRect().height-12))+'px'};button.onblur=()=>{delete help.dataset.dismissed};help.append(button,tip);
  }
 }
-async function refresh(){try{let d=await request('/api/status'),blocked=Boolean(d.storage_blocked);window.viewStatus=d;document.querySelector('#storage-alert').hidden=!blocked;renderBackupHistory(d.backup_history||[]);renderBackupControl(d.backup_control||{});renderCloud(d.cloud,blocked);pageNotice(null);let badge=document.querySelector('#connection-badge');badge.className='connection-badge online';badge.textContent='管理服务已连接'}catch(e){pageNotice(e.message);let badge=document.querySelector('#connection-badge');badge.className='connection-badge warning';badge.textContent='连接暂时中断'}}
+async function refresh(){try{let d=await request('/api/status'),blocked=Boolean(d.storage_blocked);window.viewStatus=d;document.querySelector('#storage-alert').hidden=!blocked;renderBackupHistory(d.backup_history||[]);renderCloud(d.cloud,blocked);pageNotice(null);let badge=document.querySelector('#connection-badge');badge.className='connection-badge online';badge.textContent='管理服务已连接'}catch(e){pageNotice(e.message);let badge=document.querySelector('#connection-badge');badge.className='connection-badge warning';badge.textContent='连接暂时中断'}}
 decorateIcons();wireBackupHelp();refresh();setInterval(refresh,3000);
 
 let cloudSession=null,cloudTimer=null,cloudBusy=false,cloudReauthorize=null,cloudGeneration=0;
 let pendingCloudActions=new Map(),deletingCloud=null;
 function progressBytes(value){if(!Number.isFinite(value)||value<0)return '未知';for(const [unit,base] of [['GiB',1073741824],['MiB',1048576],['KiB',1024]])if(value>=base)return (value/base).toFixed(1)+' '+unit;return Math.round(value)+' B'}
-function progressDuration(seconds){if(!Number.isFinite(seconds)||seconds<0)return '正在估算';const minutes=Math.max(1,Math.ceil(seconds/60));return minutes>=60?Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟':minutes+' 分钟'}
-function renderCloudProgress(info,progress){
- const panel=node('div','','cloud-progress');panel.setAttribute('aria-label','备份进度');
- if(!progress){panel.append(node('p','正在获取进度…','muted'));info.append(panel);return}
- const resource=({data:'文件',database:'数据库',configuration:'系统配置'})[progress.resource]||'备份';
- const exact=Number.isFinite(progress.total_bytes)&&progress.total_bytes>0?progress.total_bytes:null;
- const total=exact||(Number.isFinite(progress.estimated_total_bytes)&&progress.estimated_total_bytes>0?progress.estimated_total_bytes:null);
- const verified=Number.isFinite(progress.verified_bytes)?progress.verified_bytes:0;
- panel.append(node('p',resource+' · 已处理 '+progressBytes(progress.processed_bytes)+' · 已校验 '+progressBytes(progress.verified_bytes),'cloud-progress-counts'));
- const bar=node('progress');bar.setAttribute('aria-label',resource+'已校验进度');
- if(total){bar.max=total;bar.value=Math.min(verified,exact?total:total*.99)}
- else{bar.removeAttribute('value');bar.title='流总量尚未确定，暂不计算百分比和剩余时间'}
- panel.append(bar);
- if(total){
-  const estimate=node('p',(exact?'':'约 ')+Math.min(exact?100:99,Math.floor(100*verified/total))+'% · '+(Number.isFinite(progress.remaining_bytes)?'剩余约 '+progressBytes(progress.remaining_bytes):'仍在处理')+' · '+(progress.stale?'预计时间暂不可用':'预计剩余 '+progressDuration(progress.eta_seconds)),'muted cloud-progress-estimate');
-  const help=node('span','','backup-help');help.dataset.help='仅估算当前'+resource+'备份，包含上传与完整回读校验，不包含后续资源。容量估算使用文件系统现有统计，可能与备份流大小不同；时间按最近实际校验吞吐估算，会随网络变化。已校验量包含续传复用的数据。';estimate.append(help);panel.append(estimate);
- }
- const speed=kind=>progress.stale?'—':progressBytes(progress[kind+'_speed'])+'/s';
- panel.append(node('p',progress.stale?'进度暂未更新，等待任务响应':'↑ 上传 '+speed('uploaded')+'　↓ 回读 '+speed('downloaded'),'muted cloud-progress-rates'));
- info.append(panel);
+function renderCloudRemaining(info,progress,backup){
+ const complete=progress&&Number.isFinite(progress.total_bytes)&&progress.verified_bytes>=progress.total_bytes;
+ const remaining=complete?0:progress&&!progress.stale&&Number.isFinite(progress.remaining_bytes)?progress.remaining_bytes:null;
+ const text=remaining!==null?(progress.total_is_estimate?'约 ':'')+progressBytes(remaining):backup?.state==='success'?'0 B':'统计中';
+ const row=node('p','剩余未同步：'+text,'muted cloud-remaining');
+ const help=node('span','','backup-help');help.dataset.help='当前已捕获任务的剩余量；不预扫全部文件。源数据的新变化会在后续任务捕获。总量未知或进度过期时显示统计中，历史成功不代表此刻没有新变化。';row.append(help);info.append(row);
 }
 function renderCloud(cloud={},blocked=false){
  const accounts=cloud.accounts||[],root=document.querySelector('#cloud-accounts');root.replaceChildren();
@@ -83,8 +69,7 @@ function renderCloud(cloud={},blocked=false){
   }
   if(verifying){const loading=spinner();loading.setAttribute('aria-label','后台检查中');heading.append(loading)}
   info.append(heading);
-  if(backing||verifying)info.append(node('p',verifying?'后台检查中':'备份中','muted'));
-  if(backing)renderCloudProgress(info,account.backup.progress);
+  renderCloudRemaining(info,account.backup?.progress,account.backup);
   if(profile.user_name||profile.user_id){const help=node('span','','backup-help');help.dataset.help=[profile.user_name&&('用户名：'+profile.user_name),profile.user_id&&('用户 ID：'+profile.user_id)].filter(Boolean).join('；');heading.append(help)}
   info.append(node('p','上次成功备份：'+backupTime(account.backup?.last_success),'muted cloud-last-backup'));
   const actions=node('div','','actions cloud-account-actions');
@@ -129,11 +114,3 @@ async function confirmCloudDelete(){
  finally{pendingCloudActions.delete(account);button.disabled=false;cancel.disabled=false;await refresh()}
 }
 document.querySelector('#cloud-delete-dialog').addEventListener('cancel',event=>{if(pendingCloudActions.get(deletingCloud)==='delete'){event.preventDefault();return}deletingCloud=null});
-
-function renderBackupControl(control){
- const job=control.operation||{};
- const active=job.kind==='cloud'&&['running','cancelling'].includes(job.state);
- const phases={preparing:'正在准备在线备份',exporting:'正在准备备份',uploading:'正在备份',checking:'正在检查备份'};
- document.querySelector('#backup-operation-status').textContent=active?(job.state==='cancelling'?'已请求停止，等待当前任务安全退出':phases[job.phase]||'正在准备备份'):(job.state==='interrupted'?'上次备份已中断，上一份完整备份保留':job.state==='failed'?'上次备份失败：'+(job.error||'请查看日志'):job.state==='success'?'上次任务已完成':'当前没有备份任务');
- document.querySelector('#backup-operation-row').hidden=!active;
-}

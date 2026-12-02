@@ -23,3 +23,5 @@ Joplin 客户端与 Server 的授权不同。所选 Joplin Server 版本采用�
 ## 网盘备份组件
 
 OpenList 使用 AGPL-3.0 协议，源码及修改义务以 [OpenList 仓库](https://github.com/OpenListTeam/OpenList)为准；本项目调用官方容器 API，不修改其源码。rclone 使用 MIT 协议，Restic 使用 BSD-2-Clause 协议；二维码生成库 python-qrcode 使用 BSD 协议。各组件的协议与发行资料随其上游分发，本项目 Apache-2.0 不替代第三方授权。
+
+可选 Caddy DNS-01 构建使用 [caddy-dns/tencentcloud](https://github.com/caddy-dns/tencentcloud) 与 [libdns/tencentcloud](https://github.com/libdns/tencentcloud)，按各上游 MIT 许可及依赖声明再分发；模块只部署在独立代理，不修改第三方业务服务源码。

@@ -4,7 +4,7 @@
 
 ## 独立接入组件
 
-Tailscale 与 Caddy 分别位于独立 `garden-zero-access`、`garden-zero-proxy` Compose 项目，组合启动为 `private-access.service`。NAS start/stop、自动恢复与证书任务不管理它们；NAS 只读取通用 external HTTPS 地址。当前保留原设备身份、域名与业务端口，全部 Serve 已清除；HTTP/HTTPS 由 Caddy 提供，原始 TCP 通过配置指定 IP 的 Docker 端口直接发布。见 [接入层](INGRESS.md)。网络身份与代理配置需独立保护；NAS 配置备份不捕获整个设备身份目录。
+Tailscale 与 Caddy 分别位于独立 `garden-zero-access`、`garden-zero-proxy` Compose 项目，组合启动为 `private-access.service`。NAS start/stop、自动恢复与证书任务不管理它们；NAS 只读取通用 external HTTPS 地址。设备身份保持不变；Web 地址来自显式 origins，可用独立子域名共用 443。域名迁移后的旧网页入口用于跳转，旧 API 监听暂留到客户端更新验收；全部 Serve 已清除；HTTP/HTTPS 由 Caddy 提供，原始 TCP 通过配置指定 IP 的 Docker 端口直接发布。见 [接入层](INGRESS.md)。网络身份与代理配置需独立保护；NAS 配置备份不捕获整个设备身份目录。
 
 ## 原生 Btrfs 实例
 

@@ -1,0 +1,43 @@
+# Generic independent reverse proxy. This file is not generated from NAS config.
+# Set private environment values for hostnames, explicit bind IPs and upstreams.
+{
+    admin off
+    auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
+}
+(private_dns) {
+    bind {$PRIVATE_BIND_ADDRESSES}
+    tls {
+        dns tencentcloud {
+            secret_id {env.TENCENTCLOUD_SECRET_ID}
+            secret_key {env.TENCENTCLOUD_SECRET_KEY}
+        }
+    }
+}
+https://{$MANAGEMENT_HOST} {
+    import private_dns
+    @identity path /auth /auth/*
+    handle @identity {
+        reverse_proxy {$IDENTITY_UPSTREAM}
+    }
+    handle {
+        reverse_proxy {$MANAGEMENT_UPSTREAM}
+    }
+}
+https://{$PHOTOS_HOST} {
+    import private_dns
+    # Preserve the URI: the application-origin handoff is implemented by management.
+    @handoff path /__garden/account-entry/*
+    handle @handoff {
+        reverse_proxy {$MANAGEMENT_UPSTREAM}
+    }
+    handle {
+        reverse_proxy {$PHOTOS_UPSTREAM}
+    }
+}
+https://{$NOTES_HOST} {
+    import private_dns
+    reverse_proxy {$NOTES_UPSTREAM}
+}

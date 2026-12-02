@@ -5,6 +5,19 @@ import json,os,secrets,urllib.request,urllib.parse
 from pathlib import Path
 from nas_ports import local as local_endpoint
 
+def update_origin(c):
+ """Update addresses only, without initializing or changing application identities."""
+ from nas_remote import endpoints
+ host=Path(c['host']);base=endpoints(c).get('knowledge')
+ if not base:return
+ env=host/'config/joplin.env'
+ lines=env.read_text().splitlines()
+ if sum(line.startswith('APP_BASE_URL=') for line in lines)!=1:raise RuntimeError('Joplin base URL configuration is ambiguous')
+ env.write_text('\n'.join('APP_BASE_URL='+base if line.startswith('APP_BASE_URL=') else line for line in lines)+'\n')
+ marker=host/'state/joplin-account.json'
+ if marker.exists():
+  state=json.loads(marker.read_text());state['server']=base;marker.write_text(json.dumps(state)+'\n')
+
 def prepare(c):
  marker=Path(c['host'])/'state/joplin-account.json'
  if marker.exists():return json.loads(marker.read_text())

@@ -48,7 +48,13 @@ def configure(c):
  ET.ElementTree(sp).write(directory/'sp.xml',encoding='utf-8',xml_declaration=True)
  c['sso']={**c.get('sso',{}),'owner_sub':report['owner_uuid'],'clients_prepared':True}
  (host/'config/config.json').write_text(json.dumps(c,indent=2)+'\n')
- (host/'state/sso-accounts.json').write_text(json.dumps({'state':'enabled_pending_acceptance' if c.get('sso',{}).get('enabled') else 'configured_pending_acceptance','owner_uuid':report['owner_uuid'],'immich_user_id':users[0]['id'],'joplin_email':account['email'],'joplin_user_id':joplin_users[0]['id'],'account_creation_disabled':True},indent=2)+'\n')
+ (host/'state/sso-accounts.json').write_text(json.dumps({'state':'enabled_pending_acceptance' if c.get('sso',{}).get('enabled') else 'configured_pending_acceptance','owner_uuid':report['owner_uuid'],'owner_pk':report['owner_pk'],'immich_user_id':users[0]['id'],'joplin_email':account['email'],'joplin_user_id':joplin_users[0]['id'],'account_creation_disabled':True},indent=2)+'\n')
+ # Reapply declared multi-identity providers after the baseline owner setup.
+ from nas_apps import APPS
+ from nas_accounts import adapter
+ for app,registration in APPS.items():
+  if registration.get('accounts') and (host/'state/app-accounts'/('provider-'+app+'.json')).exists():
+   client=adapter(c,app);client.ready();client.prepare(force=True)
  print('Identity providers configured; existing app identities selected; private /auth/ route preserved')
 
 def app_request(host,path,data=None,token=None,method=None):
@@ -80,13 +86,15 @@ def activate(c):
  clients=json.loads((host/'secrets/sso-clients.json').read_text());origin=c['sso']['origin']
  current['oauth'].update({'enabled':True,'autoLaunch':True,'autoRegister':False,'clientId':'garden-immich','clientSecret':clients['immich'],'issuerUrl':origin+'/auth/application/o/immich/','buttonText':'登录零号庭院','scope':'openid email profile','signingAlgorithm':'RS256','tokenEndpointAuthMethod':'client_secret_post'})
  configpath=host/'config/immich.json';settings=json.loads(configpath.read_text());settings['oauth']=current['oauth'];configpath.write_text(json.dumps(settings,indent=2)+'\n')
+ from nas_joplin import update_origin
+ update_origin(c)
  env=host/'config/joplin.env';lines=[line for line in env.read_text().splitlines() if not line.startswith(('SAML_','ORGANIZATION_DISPLAY_NAME=','DELETE_EXPIRED_SESSIONS_SCHEDULE='))]
  lines+=['SAML_ENABLED=true','SAML_IDP_CONFIG_FILE=/config/saml/idp.xml','SAML_SP_CONFIG_FILE=/config/saml/sp.xml','ORGANIZATION_DISPLAY_NAME=零号庭院','DELETE_EXPIRED_SESSIONS_SCHEDULE=']
  env.write_text('\n'.join(lines)+'\n');env.chmod(0o600)
  sql(c,"UPDATE users SET is_external=1,password='',email_confirmed=1,must_set_password=0 WHERE id='"+users[0]['id'].replace("'","''")+"' AND is_admin=0;",'joplin')
  c['sso']['enabled']=True;(host/'config/config.json').write_text(json.dumps(c,indent=2)+'\n')
  module=Path(__file__).with_name('write-environment.py');spec=importlib.util.spec_from_file_location('environment',module);environment=importlib.util.module_from_spec(spec);spec.loader.exec_module(environment);environment.generate(c)
- compose(c,'up','-d','--no-build','--force-recreate','--wait','--wait-timeout','180','meta','joplin','immich-server');wait_services(c,['meta','joplin','immich-server'])
+ compose(c,'up','-d','--no-build','--no-deps','--force-recreate','--wait','--wait-timeout','180','meta','joplin','immich-server');wait_services(c,['meta','joplin','immich-server'])
  accounts.update({'state':'enabled_pending_acceptance','joplin_user_id':users[0]['id']});(host/'state/sso-accounts.json').write_text(json.dumps(accounts,indent=2)+'\n')
  print('Unified login enabled; existing account IDs retained; local administrator recovery retained')
 
@@ -101,7 +109,7 @@ def rollback(c):
  user=saved['joplin_user'];sql(c,"UPDATE users SET is_external="+str(int(user['is_external']))+",password='"+user['password'].replace("'","''")+"',email_confirmed="+str(int(user['email_confirmed']))+",must_set_password="+str(int(user['must_set_password']))+" WHERE id='"+user['id'].replace("'","''")+"' AND is_admin=0;",'joplin')
  env=host/'config/joplin.env';prefixes=('SAML_','ORGANIZATION_DISPLAY_NAME=','DELETE_EXPIRED_SESSIONS_SCHEDULE=');lines=[line for line in env.read_text().splitlines() if not line.startswith(prefixes)]+[line for line in saved['joplin_env'].splitlines() if line.startswith(prefixes)];env.write_text('\n'.join(lines)+'\n');c['sso']['enabled']=False;(host/'config/config.json').write_text(json.dumps(c,indent=2)+'\n')
  spec=importlib.util.spec_from_file_location('environment',Path(__file__).with_name('write-environment.py'));environment=importlib.util.module_from_spec(spec);spec.loader.exec_module(environment);environment.generate(c)
- compose(c,'up','-d','--no-build','--force-recreate','--wait','--wait-timeout','180','meta','joplin','immich-server')
+ compose(c,'up','-d','--no-build','--no-deps','--force-recreate','--wait','--wait-timeout','180','meta','joplin','immich-server')
  accounts['state']='rolled_back';(host/'state/sso-accounts.json').write_text(json.dumps(accounts,indent=2)+'\n')
  print('Prior login methods restored; user IDs and content preserved')
 

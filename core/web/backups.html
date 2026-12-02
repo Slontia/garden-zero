@@ -5,7 +5,6 @@
 <div id="backups-page" class="backup-layout">
 <section class="card cloud-backup-card" aria-labelledby="cloud-backup-heading">
  <div class="card-heading"><h2 id="cloud-backup-heading">网盘备份 <span class="backup-help" data-help="在线读取原始文件并增量上传，不生成全量本地副本、不停写应用。数据库单独在线导出，不保证数据库与附件属于同一时刻；云端保留历史版本。"></span></h2><div class="actions"><button id="cloud-add" disabled data-control class="secondary" onclick="openCloudAccount()">添加阿里云盘</button></div></div>
- <div id="backup-operation-row" class="backup-operation-row" hidden><p id="backup-operation-status" role="status" aria-live="polite"></p></div>
   <p id="cloud-state" class="file-empty"></p><div id="cloud-accounts"></div>
 </section>
 <section class="card backup-records-card" aria-labelledby="backup-records-heading">

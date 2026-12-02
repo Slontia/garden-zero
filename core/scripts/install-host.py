@@ -7,7 +7,7 @@ from pathlib import Path
 from nasctl import cfg
 TOOLS=['nas_remote.py','nas_storage.py','nas_online.py','nas_backup_config.py','nas_backup_control.py','nas_continuous.py','nas_recovery.py','nas_backup_history.py','nas_cloud.py','nas_sso.py','nas_joplin.py','nas_database.py','nasctl.py','nas_ready.py','nas_resources.py','nas_apps.py','nas_access.py','nas_policy.py','soak-check.py','external-backup.py','nas_mirror.py','nas_sync.py',]
 TOOLS += ['nas_native_config.py','nas_native_cleanup.py','native-backup-cleanup.py','nas_native_preflight.py','nas_stream_restore.py','nas_stream.py','nas_objects.py','nas_btrfs_stream.py','nas_snapshot_budget.py','nas_native_state.py','nas_pg_stream.py','nas_pg_restore.py','nas_pg_backup.py','nas_native.py','nas_native_jobs.py','nas_native_monitor.py','native-backup-worker.py','native-backup.py']
-TOOLS += ['nas_paths.py','nas_backup_progress.py','nas_ports.py']
+TOOLS += ['nas_paths.py','nas_backup_progress.py','nas_ports.py','nas_git.py','nas_accounts.py','nas_immich_accounts.py']
 UNITS=['nas-agent.service','nas-session.service','nas-soak.service','nas-soak.timer']
 
 def bundle(c):
@@ -17,6 +17,7 @@ def bundle(c):
  if c['project']!='nas':raise RuntimeError('One NAS instance per host; project must remain nas')
  files={Path('/etc/systemd/system')/name:render_unit((root/'core/host'/name).read_text(),c).encode() for name in UNITS}
  files.update({host/'installed'/name:(root/'core/scripts'/name).read_bytes() for name in TOOLS})
+ files[host/'installed/account-identity.py']=(root/'core/identity/accounts.py').read_bytes()
  files[host/'installed/attach-native-storage.ps1']=(root/'core/scripts/attach-native-storage.ps1').read_bytes()
  files[host/'installed/data-access.json']=(root/'core/templates/data-access.json').read_bytes()
  files[host/'config/nas.yml']=(root/'core/compose/nas.yml').read_bytes()

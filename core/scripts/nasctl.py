@@ -311,7 +311,8 @@ def status(c):
  result['backup_history']=unified(c,hdd_last)
  result['hdd']={'disk':disk(c),'history':history(c,hdd_last),'state':hdd_last.get('state','configured') if c.get('hdd_root') else 'not_connected','mode':c.get('hdd_mode'),'path':c.get('hdd_root'),'last':hdd_last}
  try:
-  result['git']={'state':'awaiting_public_key' if not (Path(c['host'])/'state/git/authorized_keys').read_text().strip() else 'configured','repositories':[p.name for p in (Path(c['data'])/'git').glob('*.git') if p.is_dir() and not p.is_symlink()]}
+  from nas_git import summary as git_summary
+  result['git']={**git_summary(c),'repositories':[p.name for p in (Path(c['data'])/'git').glob('*.git') if p.is_dir() and not p.is_symlink()]}
  except OSError:result['git']={'state':'storage_unavailable','repositories':[]}
  result['syncthing']={'state':'unavailable'}
  try:
@@ -500,7 +501,13 @@ def logs(c,module):
 
 def action(c,data):
  operation=data.get('action');module=data.get('module')
- if operation in ('sync-pair','sync-pause','sync-unpair','sync-restore-copy'):
+ if operation=='app-account':
+  from nas_accounts import action as account_action
+  return account_action(c,data)
+ elif operation in ('git-key-add','git-key-remove'):
+  from nas_git import change
+  return change(c,operation,data.get('key') if operation=='git-key-add' else data.get('fingerprint'))
+ elif operation in ('sync-pair','sync-pause','sync-unpair','sync-restore-copy'):
   if c.get('file_access',{}).get('mode')!='full_sync':raise RuntimeError('同步空间未配置')
   with lock():
    from nas_sync import pair,pause,unpair,restore_copy

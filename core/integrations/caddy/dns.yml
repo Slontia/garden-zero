@@ -1,0 +1,8 @@
+# Optional DNS-01 provider credentials. Kept outside the NAS runtime/backup tree.
+services:
+  caddy:
+    env_file:
+      - path: ${CADDY_DNS_ENV_FILE:?Provide a private DNS credential file}
+        required: true
+      - path: ${CADDY_SITES_ENV_FILE:?Provide private site addresses}
+        required: true

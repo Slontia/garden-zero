@@ -58,7 +58,9 @@ def md(text):
 JS='''function canonicalApp(id){return ({knowledge:'joplin',syncthing:'shared'})[id]||id}
 async function request(path,body){let r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-NAS-Request':'1'},body:body?JSON.stringify(body):undefined});let d=await r.json();if(r.status===401){location='/';throw Error('请重新登录')}if(!r.ok)throw Error(d.error||'操作失败');return d}async function logout(){if(typeof forgetLocal==='function')forgetLocal();let result=await request('/api/logout',{});location=result.logout_url||'/'}'''
 MANAGEMENTJS=Path('/app/management.js').read_text()
-METAJS=JS+MANAGEMENTJS+Path('/app/dashboard.js').read_text()
+from account_entry import Entry
+ACCOUNT_ENTRY=Entry(PUBLIC_ORIGIN,agent,COOKIE)
+METAJS=JS+MANAGEMENTJS+Path('/app/accounts.js').read_text()+Path('/app/dashboard.js').read_text()
 
 class Handler(http.server.BaseHTTPRequestHandler):
  server_version='NAS'
@@ -67,7 +69,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
   data=body.encode() if isinstance(body,str) else body;self.send_response(code)
   self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY')
   self.send_header('Content-Security-Policy',("connect-src 'self' http://127.0.0.1:*; img-src 'self' data:; " if MODE=='meta' else '')+"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-  for k,v in (headers or {}).items():self.send_header(k,v)
+  for k,v in (headers or {}).items():
+   for value in (v if isinstance(v,list) else [v]):self.send_header(k,value)
   self.end_headers();self.wfile.write(data)
  def json(self,code,data):return self.send(code,json.dumps(data,ensure_ascii=False),'application/json')
  def authenticated(self):
@@ -118,6 +121,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if self.redirect_plain_remote():return
   try:
    data=self.read_json()
+   if MODE=='meta' and ACCOUNT_ENTRY.post(self,data):return
    if self.path=='/api/login':
     ip=self.client_address[0];now=time.time();attempts=[t for t in FAILURES.get(ip,[]) if now-t<300]
     if len(attempts)>=10:return self.json(429,{'error':'尝试次数过多，请稍后再试'})
@@ -137,6 +141,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
      return self.send(200,json.dumps({'ok':True,'logout_url':location}),'application/json',{'Set-Cookie':self.cookie('')+'; Max-Age=0'})
     return self.send(200,'{}','application/json',{'Set-Cookie':self.cookie('')+'; Max-Age=0'})
    if MODE=='meta' and self.path=='/api/action':
+    if data.get('action')=='app-account' and data.get('operation')=='enter':return ACCOUNT_ENTRY.start(self,data)
     result=agent('/action',data)
     if data.get('action')=='cloud-authorize':
      import io,qrcode,qrcode.image.svg
@@ -154,6 +159,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   try:
    parsed=urllib.parse.urlsplit(self.path);path=parsed.path
    if path=='/health':return self.json(200,{'status':'ready','mode':MODE})
+   if MODE=='meta' and ACCOUNT_ENTRY.get(self,parsed):return
    if self.sso_route(parsed):return
    if not self.authenticated():
     if path.startswith('/api/'):return self.json(401,{'error':'请先登录'})

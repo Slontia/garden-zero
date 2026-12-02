@@ -3,10 +3,11 @@ $ErrorActionPreference = 'Stop'
 $browser = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 $taskDir = 'C:\nas\system\runtime\sso-browser-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item -ItemType Directory -Path $taskDir | Out-Null
-$remote=Get-Content 'C:\nas\system\state\remote.json' -Raw | ConvertFrom-Json
+$config=Get-Content 'C:\nas\system\config\config.json' -Raw | ConvertFrom-Json
+$remote=$config.remote_access.origins
 $origin=$remote.meta
 $publicHost=([Uri]$origin).Host
-$resolver='"--host-resolver-rules=MAP '+$publicHost+' 127.0.0.1"'
+$resolver='"--host-resolver-rules=MAP '+$publicHost+' 127.0.0.1, MAP '+([Uri]$remote.immich).Host+' 127.0.0.1, MAP '+([Uri]$remote.knowledge).Host+' 127.0.0.1"'
 $debugPort = 19224
 $process = $null
 $socket = $null
@@ -66,17 +67,17 @@ try {
     if ($meta -ne 6) { throw 'Authenticated Meta status unavailable' }
     Navigate ($origin+'/files') "location.pathname==='/files' && document.readyState==='complete' && !!document.querySelector('#file-list')"
     Write-Output 'PASS: one password; Meta and read-only files share browser identity'
-    Navigate ($origin+':8445') "location.port==='8445' && (location.pathname.startsWith('/photos')||location.pathname==='/auth/onboarding')"
+    Navigate $remote.immich "location.origin==='$($remote.immich)' && (location.pathname.startsWith('/photos')||location.pathname==='/auth/onboarding')"
      $immich=Evaluate "fetch('/api/users/me').then(r=>r.json()).then(u=>u.id)"
     $accounts=Get-Content 'C:\nas\system\state\sso-accounts.json' -Raw | ConvertFrom-Json
     if ($immich -ne $accounts.immich_user_id) { throw 'SSO must preserve the existing Immich user ID' }
     Write-Output 'PASS: existing Immich account reached through OIDC without a second password'
-    Navigate ($origin+':8444/login') "location.port==='8444' && document.readyState==='complete'"
-    Invoke-CDP 'Page.navigate' @{url=($origin+':8444/login/sso-saml')} | Out-Null
-    Wait-Ready "location.port==='8444' && document.readyState==='complete' && (document.body.innerText.includes('Dashboard') || document.body.innerText.includes('Sign out') || document.body.innerText.includes('Log out') || document.body.innerText.includes('Logout'))"
+    Navigate ($remote.knowledge+'/login') "location.origin==='$($remote.knowledge)' && document.readyState==='complete'"
+    Invoke-CDP 'Page.navigate' @{url=($remote.knowledge+'/login/sso-saml')} | Out-Null
+    Wait-Ready "location.origin==='$($remote.knowledge)' && document.readyState==='complete' && (document.body.innerText.includes('Dashboard') || document.body.innerText.includes('Sign out') || document.body.innerText.includes('Log out') || document.body.innerText.includes('Logout'))"
     Write-Output 'PASS: Joplin SAML browser login completed without a second password'
      $script:phase='native-code-page'
-    Navigate ($origin+':8444/login/sso-saml-app') "location.port==='8444' && location.pathname==='/api/saml' && document.readyState==='complete' && /\b\d{3}-\d{3}-\d{3}\b/.test(document.body.innerText)"
+    Navigate ($remote.knowledge+'/login/sso-saml-app') "location.origin==='$($remote.knowledge)' && location.pathname==='/api/saml' && document.readyState==='complete' && /\b\d{3}-\d{3}-\d{3}\b/.test(document.body.innerText)"
     $script:phase='native-code-read'
     $code=Evaluate "document.body?.innerText.match(/\b\d{3}-\d{3}-\d{3}\b/)?.[0]?.replaceAll('-','')"
     if (-not $code) { throw 'Native authorization page lost its code' }
@@ -87,7 +88,7 @@ try {
     catch { if ($_.Exception.Message -eq 'SSO code reused' -or [int]$_.Exception.Response.StatusCode -ne 400) { throw } }
     [IO.File]::WriteAllText('C:\nas\system\secrets\joplin-sso-test-session.json',($session|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
     Write-Output 'PASS: native-client SAML code exchanged once; replay rejected'
-    Navigate ($origin+':8444/home') "location.pathname==='/home'"
+    Navigate ($remote.knowledge+'/home') "location.pathname==='/home'"
     $shot=Invoke-CDP 'Page.captureScreenshot' @{format='png';captureBeyondViewport=$false}
     [IO.File]::WriteAllBytes((Join-Path $taskDir 'joplin-sso.png'),[Convert]::FromBase64String($shot.data))
     Navigate $origin "!!document.querySelector('.app-row')"
