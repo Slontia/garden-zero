@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Public CLI; implementations and installed runtime are deliberately separate.
+set -euo pipefail
+core=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+export PYTHONDONTWRITEBYTECODE=1
+command=${1:---help}
+if [[ $# -gt 0 ]]; then shift; fi
+case "$command" in
+  help|-h|--help)
+    cat <<'HELP'
+Usage: bash bin/garden COMMAND [OPTIONS]
+
+  use CONFIG        Select an existing default instance for this OS user
+  prepare-host      Prepare supported Linux dependencies and user Docker (asks before changes)
+  setup             Create or safely resume an ordinary-user instance (Rootless Docker)
+  upgrade APP       Prepare, apply or inspect an application upgrade
+  deploy            Check or apply deployment (--check / --apply --start)
+  start [MODULE]    Start saved selections (default: all)
+  stop [MODULE]     Stop business apps (default: business; all: clean shutdown)
+  status            Show instance status
+  logs [MODULE]     Read service logs
+  disk-backup       Manual disk backup [--purge-history]
+  configure-sso     Configure application single sign-on
+  configure-sync    Configure device synchronization
+
+Set NAS_HOST_CONFIG to the selected instance's config.json.
+Host preparation: tools/host/; recovery: tools/recovery/.
+No command is run by displaying this help. Review each tool before applying it.
+HELP
+    ;;
+  use) exec python3 -B "$core/lib/select-instance.py" "$@" ;;
+  prepare-host) exec python3 -B "$core/tools/host/prepare-user-host.py" "$@" ;;
+  upgrade) exec python3 -B "$core/lib/upgrade.py" "$@" ;;
+  setup) exec bash "$core/lib/setup-user.sh" "$@" ;;
+  deploy|start|stop|disk-backup) exec bash "$core/lib/$command.sh" "$@" ;;
+  status|logs) exec bash "$core/lib/host-command.sh" "$command" "$@" ;;
+  configure-sso|configure-sync) exec python3 -B "$core/lib/$command.py" "$@" ;;
+  *) printf 'Unknown command: %s. Use --help.\n' "$command" >&2; exit 2 ;;
+esac
