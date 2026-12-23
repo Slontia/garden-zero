@@ -1,5 +1,5 @@
 """Immich + authentik capability adapter. No generic application-name dispatch."""
-import http.cookies,json,secrets,subprocess,urllib.error,urllib.parse,urllib.request,uuid
+import fcntl,http.cookies,json,secrets,subprocess,urllib.error,urllib.parse,urllib.request,uuid
 from pathlib import Path
 
 PERMISSIONS=['adminUser.read','adminUser.create','adminUser.delete','adminUser.update']
@@ -24,23 +24,26 @@ class Accounts:
   except (OSError,ValueError):raise RuntimeError('无法连接相册服务，请稍后重试') from None
  def admin(self,path,data=None,method=None):
   secretpath=self.host/'secrets'/('app-accounts-'+self.app+'.json')
-  if not secretpath.exists():
-   # Bootstrap once using the retained local administrator, then revoke this temporary session.
-   from nas_database import sql
-   ownerid=str(uuid.UUID(self.owner[self.spec['owner_binding']]))
-   email=json.loads(sql(self.c,'SELECT row_to_json(u) FROM (SELECT email FROM public."user" WHERE id=\''+ownerid+'\' AND "isAdmin"=true AND "deletedAt" IS NULL) u;',self.spec['database'],capture=True))['email']
-   login=self.request('/auth/login',{'email':email,'password':(self.host/'secrets/admin-password.txt').read_text().strip()})
-   bearer={'Authorization':'Bearer '+login['accessToken']}
-   try:credential=self.request('/api-keys',{'name':'Garden Zero account management','permissions':PERMISSIONS},headers=bearer)
-   finally:self.request('/auth/logout',{},headers=bearer)
-   import os,tempfile
-   fd,tmp=tempfile.mkstemp(dir=secretpath.parent,prefix='.app-accounts-')
-   try:
-    os.fchmod(fd,0o600)
-    with os.fdopen(fd,'w') as f:json.dump({'id':credential['apiKey']['id'],'secret':credential['secret']},f);f.flush();os.fsync(f.fileno())
-    os.replace(tmp,secretpath)
-   finally:Path(tmp).unlink(missing_ok=True)
-  credential=json.loads(secretpath.read_text())
+  # Only bootstrap is serialized; ordinary read requests remain independent.
+  with secretpath.with_suffix('.lock').open('a') as stream:
+   fcntl.flock(stream,fcntl.LOCK_EX)
+   if not secretpath.exists():
+    # Bootstrap once using the retained local administrator, then revoke this temporary session.
+    from nas_database import sql
+    ownerid=str(uuid.UUID(self.owner[self.spec['owner_binding']]))
+    email=json.loads(sql(self.c,'SELECT row_to_json(u) FROM (SELECT email FROM public."user" WHERE id=\''+ownerid+'\' AND "isAdmin"=true AND "deletedAt" IS NULL) u;',self.spec['database'],capture=True))['email']
+    login=self.request('/auth/login',{'email':email,'password':(self.host/'secrets/admin-password.txt').read_text().strip()})
+    bearer={'Authorization':'Bearer '+login['accessToken']}
+    try:credential=self.request('/api-keys',{'name':'Garden Zero account management','permissions':PERMISSIONS},headers=bearer)
+    finally:self.request('/auth/logout',{},headers=bearer)
+    import os,tempfile
+    fd,tmp=tempfile.mkstemp(dir=secretpath.parent,prefix='.app-accounts-')
+    try:
+     os.fchmod(fd,0o600)
+     with os.fdopen(fd,'w') as f:json.dump({'id':credential['apiKey']['id'],'secret':credential['secret']},f);f.flush();os.fsync(f.fileno())
+     os.replace(tmp,secretpath)
+    finally:Path(tmp).unlink(missing_ok=True)
+   credential=json.loads(secretpath.read_text())
   return self.request(path,data,method,{'x-api-key':credential['secret']})
  def identity(self,operation,**values):
   from nasctl import DOCKER

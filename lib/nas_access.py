@@ -43,6 +43,8 @@ def access_mount(c,source,service,writable,data=None):
  return {'service':service,'path':relative,'mode':'write' if writable else 'read'}
 
 def validate_compose(c,config):
+ from nas_cache import validate_bindings
+ validate_bindings(c,config)
  data=policy();observed=[]
  for service,definition in config['services'].items():
   for mount in definition.get('volumes',[]):

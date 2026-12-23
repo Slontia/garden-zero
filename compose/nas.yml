@@ -199,11 +199,17 @@ services:
     profiles: [immich]
     image: ${VALKEY_IMAGE}
     restart: 'no'
-    command: [valkey-server, --save, '', --appendonly, 'no']
+    # This is also the application's job queue, not disposable cache.
+    command: [valkey-server, --save, '', --appendonly, 'yes', --appendfsync, everysec, --maxmemory-policy, noeviction]
+    volumes:
+      - type: bind
+        source: ${NAS_HOST}/state/immich-queue
+        target: /data
+        bind: {create_host_path: false}
     mem_limit: 128m
     logging: *logging
     healthcheck:
-      test: [CMD, valkey-cli, ping]
+      test: [CMD-SHELL, "valkey-cli ping | grep -q PONG && valkey-cli INFO persistence | tr -d '\\r' | grep -qx aof_enabled:1 && valkey-cli INFO persistence | tr -d '\\r' | grep -qx aof_last_write_status:ok"]
       interval: 15s
       timeout: 5s
   immich-server:
@@ -254,7 +260,7 @@ services:
       NO_PROXY: localhost,127.0.0.1,::1,database,cache,immich-machine-learning
     volumes:
       - type: bind
-        source: ${NAS_HOST}/cache/ml
+        source: ${NAS_ML_CACHE:-${NAS_HOST}/cache/ml}
         target: /cache
         bind: {create_host_path: false}
     logging: *logging

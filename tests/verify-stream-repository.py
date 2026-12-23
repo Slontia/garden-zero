@@ -108,6 +108,21 @@ class Tests(unittest.TestCase):
   with self.assertRaisesRegex(RuntimeError,'producer failed'):
    self.upload(B,b'new payload',parent=A,finish=lambda:(_ for _ in ()).throw(RuntimeError('producer failed')))
   self.assertEqual(self.repo.head('data')['commit'],A);self.assertEqual(self.restored(),b'original payload'*9)
+ def test_failed_producer_tail_is_not_a_resume_checkpoint(self):
+  payload=b'original payload'*9
+  with self.assertRaisesRegex(RuntimeError,'producer failed'):
+   self.upload(payload=payload[:75],finish=lambda:(_ for _ in ()).throw(RuntimeError('producer failed')))
+  self.assertIsNone(self.journal.chunk(A,2))
+  self.assertNotIn('chunks/'+A+'/2',self.store.objects)
+  self.assertIsNone(self.repo.head('data'))
+  self.upload(payload=payload)
+  self.assertEqual(self.restored(),payload)
+ def test_producer_finish_called_once(self):
+  for length in (64,75):
+   with self.subTest(length=length):
+    calls=[]
+    self.upload(B if length==64 else A,payload=b'x'*length,finish=lambda:calls.append(True))
+    self.assertEqual(calls,[True])
  def test_remote_rollback_detected(self):
   self.upload();self.upload(B,b'new payload',parent=A)
   self.store.objects.pop('heads/data/0')

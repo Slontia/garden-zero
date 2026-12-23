@@ -27,6 +27,44 @@ class Tests(unittest.TestCase):
   with n.lock():
    with self.assertRaises(RuntimeError):
     with n.application_lock('git',{'action':'app-power','enabled':True}):pass
+ def test_model_preparation_allows_accounts_but_excludes_maintenance(self):
+  import nas_accounts as accounts
+  c={'host':str(self.root)}
+  with n.application_lock('immich',{'action':'prepare-model'},shared=True):
+   with accounts.account_lock(c,'immich'):
+    with self.assertRaises(RuntimeError):
+     with accounts.account_lock(c,'immich'):pass
+    with self.assertRaises(RuntimeError):
+     with n.application_lock('immich',{'action':'app-power'}):pass
+    with self.assertRaises(RuntimeError):
+     with n.lock():pass
+  with n.application_lock('immich',{'action':'apply-model'}):
+   with self.assertRaises(RuntimeError):
+    with accounts.account_lock(c,'immich'):pass
+  with n.lock():pass
+ def test_readonly_accounts_remain_available_under_exclusive_app_lock(self):
+  import nas_accounts as accounts
+  from unittest.mock import Mock
+  client=Mock();client.list.return_value=[];c={'host':str(self.root)}
+  with patch.object(accounts,'adapter',return_value=client),n.application_lock('immich',{'action':'apply-model'}):
+   self.assertEqual(accounts.action(c,{'app':'immich','operation':'list'}),{'accounts':[]})
+  self.assertFalse(n.application_operations())
+ def test_model_worker_changes_from_shared_to_exclusive_access(self):
+  import nas_accounts as accounts,nas_intelligence as intelligence
+  from unittest.mock import Mock
+  c={'host':str(self.root)};client=Mock();phases=[]
+  def prepare(row):
+   with accounts.account_lock(c,'immich'):phases.append('prepare')
+  def switch(row,update,prepared=False):
+   self.assertTrue(prepared)
+   with self.assertRaises(RuntimeError):
+    with accounts.account_lock(c,'immich'):pass
+   phases.append('apply')
+  client.prepare.side_effect=prepare;client.switch.side_effect=switch
+  row={'model':'fixture','state':'validating'}
+  with patch.object(intelligence,'adapter',return_value=client),patch.object(n,'volume'),patch.object(n,'verify_mount'),patch.object(n,'audit'):
+   intelligence.work(c,'immich',row)
+  self.assertEqual(phases,['prepare','apply']);self.assertEqual(row['state'],'submitted')
  def test_running_app_operation_excludes_backup_or_shutdown(self):
   with n.application_lock('git',{'action':'app-power','enabled':True}):
    with self.assertRaises(RuntimeError):

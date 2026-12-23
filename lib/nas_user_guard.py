@@ -1,5 +1,6 @@
 """User-owned database log cursor and filesystem guard; no kernel-log privilege."""
 import json
+import fcntl
 import os
 import re
 import stat
@@ -83,6 +84,16 @@ def scan_retained(path, previous, retained=3):
 
 
 def check(c):
+    # Recovery and periodic checks may run concurrently, even in different processes.
+    # Serialize the entire read/scan/commit, not only the atomic rename.
+    path = Path(c['host']) / 'state/user-database-log-cursor.lock'
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'a') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        return _check(c)
+
+
+def _check(c):
     from nasctl import DOCKER, output, volume, verify_mount
     from nas_namespace import verify
     verify(c)

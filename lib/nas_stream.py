@@ -205,14 +205,18 @@ class Repository:
     future,n,data=pending
     future.result();check();journal.acknowledged(ident,n,data);pending=None
     if progress:progress.update(force=True,verified_bytes=progress.row['verified_bytes']+len(data))
+  eof=False
   try:
-   while True:
+   while not eof:
     buffer=bytearray()
     while len(buffer)<chunk_size:
      check()
      if pending and pending[0].done():drain()
      block=source.read(min(1024**2,chunk_size-len(buffer)))
-     if not block:break
+     if not block:
+      # EOF may be a failed subprocess, not a valid short final chunk.
+      # Validate completion before acknowledging any partial tail.
+      producer_result=finish();check();eof=True;break
      buffer.extend(block)
      if progress:progress.update(processed_bytes=size+len(buffer))
     if not buffer:break
@@ -237,7 +241,7 @@ class Repository:
    abort.set();pool.shutdown(wait=True,cancel_futures=True)
   if not count:raise IntegrityError('Empty recovery stream refused')
   if journal.chunk(ident,count) is not None:raise IntegrityError('Regenerated stream was truncated')
-  producer_result=finish();check();pages=[]
+  pages=[]
   for n,rows in enumerate(journal.pages(ident)):
    payload=encode(rows);name='pages/'+ident+'/'+str(n);self.put(name,payload);pages.append({'path':name,'sha256':digest(payload),'count':len(rows)})
   value={'format':1,'created_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'repository':self.id,'id':ident,'resource':resource,'sequence':(head['sequence'] if head else 0)+1,'previous':head['commit'] if head else None,'parent':parent,'producer':producer,'result':producer_result,'chunk_size':chunk_size,'bytes':size,'chunks':count,'sha256':rolling.hexdigest(),'pages':pages}

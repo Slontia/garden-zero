@@ -17,6 +17,23 @@ def write_new(path,data,mode=0o600):
  with os.fdopen(fd,'wb') as f:f.write(data)
  return True
 
+def prepare_immich(c):
+ """Keep operator-selected models/OAuth intact across repeated deployments."""
+ host=Path(c['host']);path=host/'config/immich.json';queue=host/'state/immich-queue'
+ for target in (path,queue):
+  if target.is_symlink() or any(parent.is_symlink() for parent in target.parents):raise RuntimeError('Application settings/state symlink refused')
+ if path.exists():
+  value=json.loads(path.read_text())
+  if not isinstance(value,dict) or not isinstance(value.get('machineLearning'),dict):raise RuntimeError('Invalid Immich machine learning settings')
+  ml=value['machineLearning']
+  if not isinstance(ml.get('enabled'),bool) or not isinstance(ml.get('urls'),list) or not ml['urls'] or any(not isinstance(url,str) or not url.startswith(('http://','https://')) for url in ml['urls']):raise RuntimeError('Invalid Immich machine learning endpoint/settings')
+  if 'clip' in ml and (not isinstance(ml['clip'],dict) or ('modelName' in ml['clip'] and (not isinstance(ml['clip']['modelName'],str) or not ml['clip']['modelName'].strip()))):raise RuntimeError('Invalid Immich search model settings')
+ else:
+  write_new(path,json.dumps({'machineLearning':{'enabled':bool(c['ml_enabled']),'urls':['http://immich-machine-learning:3003'],'clip':{'modelName':'XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k'}}},indent=2)+'\n')
+ # Dedicated derived task state. The pinned Valkey entrypoint sets its own UID;
+ # never recursively change ownership of user data or existing application state.
+ queue.mkdir(mode=0o700,parents=True,exist_ok=True)
+
 def validate_syncthing(directory):
  directory=Path(directory)
  if directory.is_symlink():raise RuntimeError('Syncthing state cannot be a symlink')
@@ -64,14 +81,7 @@ def prepare(c,versions):
  # Validate every existing immutable app setting before writing any missing files.
  from nas_database import credentials
  credentials(c)
- values={host/'config/immich.json':json.dumps({'machineLearning':{'enabled':bool(c['ml_enabled']),'urls':['http://immich-machine-learning:3003']}},indent=2)+'\n'}
- for path,data in values.items():
-  if path.is_symlink():raise RuntimeError('Settings symlink refused')
-  if path.exists():
-   same=all(json.loads(path.read_text()).get(key)==value for key,value in json.loads(data).items()) if path.suffix=='.json' else path.read_text().strip()==data.strip()
-   if not same:raise RuntimeError('Existing app settings differ; automatic overwrite refused: '+path.name)
- for path,data in values.items():
-  if not path.exists():write_new(path,data)
+ prepare_immich(c)
  keys=host/'state/git/authorized_keys';keys.parent.mkdir(parents=True,exist_ok=True)
  if keys.is_symlink():raise RuntimeError('Git authorized_keys symlink refused')
  if not keys.exists():write_new(keys,'',0o600)

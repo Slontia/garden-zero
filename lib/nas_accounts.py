@@ -1,5 +1,5 @@
 """Capability-based application account orchestration, with durable retryable intent."""
-import json,os,re,tempfile,uuid
+import contextlib,fcntl,json,os,re,tempfile,uuid
 from pathlib import Path
 
 def spec(app):
@@ -37,16 +37,29 @@ def identifier(value):
  try:return str(uuid.UUID(str(value)))
  except (ValueError,TypeError):raise RuntimeError('无效账号标识') from None
 
+@contextlib.contextmanager
+def account_lock(c,app):
+ # The account state is one atomic document, so serialize its read/modify/write.
+ from nasctl import application_lock
+ with application_lock(app,{'action':'app-account'},shared=True):
+  p=path(c,app).with_suffix('.lock');p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+  with p.open('a') as stream:
+   try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   except BlockingIOError:raise RuntimeError('账号操作正在进行，请完成后重试')
+   yield
+
 def action(c,data):
- from nasctl import application_lock,audit
+ from nasctl import audit
  app=data.get('app');operation=data.get('operation');spec(app)
  if operation not in ('list','create','retry','delete','restore','enter','entry-target'):raise RuntimeError('无效账号操作')
- with application_lock(app,{'action':'app-account','operation':operation}):
+ if operation=='list':
+  client=adapter(c,app);client.ready()
+  return {'accounts':client.list(read(c,app))}
+ with account_lock(c,app):
   client=adapter(c,app);client.ready();state=read(c,app)
   if operation!='list':
    from nasctl import volume,verify_mount
    volume(c);verify_mount(c)
-  if operation=='list':return {'accounts':client.list(state)}
   key=identifier(data.get('request_id') if operation=='create' else data.get('id'))
   if operation=='create':
    name=data.get('name','').strip()

@@ -58,3 +58,11 @@ NAS_HOST_CONFIG="$GARDEN_RUNTIME_DIR/config/config.json" bash bin/garden status
 setup 的重试与完成标准见[新人指南](GETTING-STARTED.md)，启停、自动恢复及存储故障处理见[运维手册](OPERATIONS.md)。支持平台和验证范围统一见[系统兼容性](SYSTEM-COMPATIBILITY.md)，恢复验收见[备份与恢复](BACKUP.md#恢复验收)。
 
 应用独立升级后的镜像选择保存在实例 `config/image-overrides.json`，公共 versions.lock.json 仍作为未覆盖镜像的基线；部署不会自动降回公共锁。操作与失败处理见[应用升级](APPLICATIONS.md#应用版本升级)。
+
+## 可选的模型缓存存储
+
+默认模型缓存位于运行目录的 `cache/ml`。可在 `config.json` 的 `cache_storage.machine_learning` 显式登记独立目录，包含 `path`（绝对路径）、`uuid`（所在文件系统 UUID）、`inode`（目录 inode）和 `minimum_free`（保留字节数）。缓存目录必须已挂载并授权，位于源码、运行目录、数据库及用户数据目录之外，可以与用户数据位于同一物理文件系统的不同目录。它不参与用户数据快照或备份。
+
+先停止智能检索，复制并验证现有缓存；再登记新目录身份、重新生成实例 Compose 环境及安装文件，重新创建机器学习容器。单改配置不会移动缓存，不能通过符号链接或原地空目录替代迁移。启动、模型验证及自动恢复检查缓存的真实身份；关闭智能检索时，不检查其可选缓存卷。原路径副本只有在新挂载校验后才能清理。
+
+模型预算包含下载权重和首次运行的优化产物，明显大于下载包体积。外置缓存按自身所在卷核算预算；运行目录及 WSL 承载卷仍保留各自的最低安全余量。删除 Linux 文件不保证立即回收 WSL 虚拟磁盘在 Windows 上的物理占用。

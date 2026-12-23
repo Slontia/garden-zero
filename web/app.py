@@ -59,7 +59,7 @@ JS='''async function request(path,body){let r=await fetch(path,{method:body?'POS
 MANAGEMENTJS=Path('/app/management.js').read_text()
 from account_entry import Entry
 ACCOUNT_ENTRY=Entry(PUBLIC_ORIGIN,agent,COOKIE)
-METAJS=JS+MANAGEMENTJS+Path('/app/accounts.js').read_text()+Path('/app/upgrades.js').read_text()+Path('/app/dashboard.js').read_text()
+METAJS=JS+MANAGEMENTJS+Path('/app/intelligence.js').read_text()+Path('/app/accounts.js').read_text()+Path('/app/upgrades.js').read_text()+Path('/app/dashboard.js').read_text()
 
 class Handler(http.server.BaseHTTPRequestHandler):
  server_version='NAS'

@@ -46,17 +46,19 @@ def lock(shared=False,blocking=False,timeout=0):
   yield
 
 @contextlib.contextmanager
-def application_lock(app,operation):
+def application_lock(app,operation,shared=False):
  from nas_apps import APPS
  if app not in APPS or APPS[app].get('protected'):raise RuntimeError('Invalid or protected application')
  with lock(shared=True):
   with open(LOCK_ROOT/('app-'+app+'.lock'),'a') as stream:
-   try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
-   except BlockingIOError:raise RuntimeError('此应用正在更新，请等待本次操作完成')
-   with _APP_OPERATIONS_LOCK:_APP_OPERATIONS[app]={**operation,'started_at':datetime.datetime.now(datetime.timezone.utc).isoformat()}
+   try:fcntl.flock(stream,(fcntl.LOCK_SH if shared else fcntl.LOCK_EX)|fcntl.LOCK_NB)
+   except BlockingIOError:raise RuntimeError('此应用正在执行互斥操作（启停、升级或模型准备/配置），请稍后重试；账号列表仍可查看')
+   if not shared:
+    with _APP_OPERATIONS_LOCK:_APP_OPERATIONS[app]={**operation,'started_at':datetime.datetime.now(datetime.timezone.utc).isoformat()}
    try:yield
    finally:
-    with _APP_OPERATIONS_LOCK:_APP_OPERATIONS.pop(app,None)
+    if not shared:
+     with _APP_OPERATIONS_LOCK:_APP_OPERATIONS.pop(app,None)
 
 def application_operations():
  with _APP_OPERATIONS_LOCK:return {key:dict(value) for key,value in _APP_OPERATIONS.items()}
@@ -226,7 +228,7 @@ def start(c,module,enable_all=False):
  if 'ml' in modules and not c['ml_enabled']:raise RuntimeError('Machine learning pending memory decision')
  if 'ml' in modules:
   total=int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:')))*1024
-  if total<5*1024**3:raise RuntimeError('WSL memory increase not active; restart WSL before starting machine learning')
+  if total<5*1024**3:raise RuntimeError('Machine learning requires at least 5 GiB visible host memory; increase the host/VM memory limit or keep this optional feature disabled')
  from nas_updates import ensure_start,blocked_services
  if module=='all':
   blocked=blocked_services(c)
@@ -325,6 +327,9 @@ def status(c):
   p=Path(c['image'])
   st=p.stat();result['disk']['image']={'logical':st.st_size,'allocated':st.st_blocks*512,'location':c.get('database_location','unknown'),'backing_free':shutil.disk_usage(p.parent).free}
  except OSError:pass
+ from nas_storage_metrics import groups,database_usage
+ result['storage_groups']=groups(c,result['disk'])
+ result['database_usage']=database_usage(c,inspected if 'inspected' in locals() else [])
  from nas_resources import snapshot as resource_snapshot
  result['resources']=resource_snapshot(c['project'],inspected if 'inspected' in locals() else None)
  result['recovery']=read_state(c,'container-recovery.json',{'services':{}})
@@ -549,7 +554,10 @@ def logs(c,module):
 
 def action(c,data):
  operation=data.get('action');module=data.get('module')
- if operation=='app-upgrade':
+ if operation=='app-intelligence':
+  from nas_intelligence import action as intelligence_action
+  return intelligence_action(c,data)
+ elif operation=='app-upgrade':
   from nas_updates import action as upgrade_action
   return upgrade_action(c,data)
  elif operation=='app-account':

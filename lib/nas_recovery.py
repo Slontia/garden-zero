@@ -216,6 +216,8 @@ def tick(c, now=None):
             audit(c, 'container-auto-recover', {'service': service, 'attempt': len(attempts)})
             attempted_at=time.monotonic()
             try:
+                from nas_cache import verify_services
+                verify_services(c,[service])
                 compose(c, 'up', '-d', '--no-deps', '--no-build', '--wait', '--wait-timeout', '120', service)
                 rows = {r['service']: r for r in inventory(c)}
                 if rows.get(service, {}).get('state') != 'running' or rows[service].get('health') != 'healthy':

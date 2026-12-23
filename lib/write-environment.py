@@ -41,6 +41,8 @@ def generate(c,*,write=True):
  values={'NAS_TCP_IPV4':tcp4,'NAS_TCP_IPV6':tcp6,'NAS_SMB_PORT':str(smb),'NAS_PUBLIC_ORIGIN':remote.get('meta',''),'NAS_PUBLIC_HOST':remote.get('name','nas.invalid'),'NAS_PROXY_ADDRESS':c.get('remote_access',{}).get('proxy_address','host-gateway'),'NAS_HOST':c['host'],'NAS_DATA':c['data'],'NAS_POSTGRES_DATA':str(Path(c['mount'])/'postgres'),'NAS_HTTP_PROXY':existing.get('NAS_HTTP_PROXY',os.environ.get('http_proxy',os.environ.get('HTTP_PROXY',''))),'NAS_HTTPS_PROXY':existing.get('NAS_HTTPS_PROXY',os.environ.get('https_proxy',os.environ.get('HTTPS_PROXY',''))),**{k:v['image'] for k,v in versions.items()}}
  from nas_runtime import control_dir
  values['NAS_CONTROL_DIR']=str(control_dir(c))
+ from nas_cache import environment
+ values.update(environment(c))
  values.update({'NAS_'+key.upper()+'_PORT':str(port) for key,port in host_ports.items()})
  if any(any(ch in value for ch in '\r\n$') for value in values.values()):raise RuntimeError('Environment value requires explicit escaping; refusing write')
  if c.get('sso',{}).get('enabled'):

@@ -11,7 +11,7 @@ TOOLS += ['nas_native_config.py','nas_native_cleanup.py','native-backup-cleanup.
 TOOLS += ['nas_btrfs_capability.py','nas_user_compose.py','nas_user_storage.py','nas_runtime.py','nas_paths.py','nas_backup_progress.py','nas_ports.py','nas_git.py','nas_accounts.py','nas_immich_accounts.py']
 TOOLS += ['nas_user_guard.py','nas_user_capture.py']
 TOOLS += ['nas_images.py','nas_namespace.py']
-TOOLS += ['nas_capacity.py','nas_updates.py','upgrade.py']
+TOOLS += ['nas_capacity.py','nas_updates.py','upgrade.py','nas_storage_metrics.py','nas_intelligence.py','nas_immich_ml.py','nas_cache.py']
 UNITS=['nas-agent.service','nas-session.service','nas-soak.service','nas-soak.timer']
 
 def bundle(c):

@@ -17,6 +17,25 @@ class Tests(unittest.TestCase):
         self.path = Path(self.tmp.name) / 'database.log'
         self.path.write_text('')
 
+    def test_concurrent_checks_serialize_cursor_transaction(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        import time
+        import nas_user_guard
+        (Path(self.tmp.name) / 'state').mkdir()
+        active = 0
+        peak = 0
+        def check(config):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            time.sleep(.01)
+            active -= 1
+        with patch.object(nas_user_guard, '_check', side_effect=check):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(nas_user_guard.check, [{'host': self.tmp.name}] * 24))
+        self.assertEqual(peak, 1)
+
     def append(self, text):
         with self.path.open('a') as stream:
             stream.write(json.dumps({'log': text}) + '\n')
