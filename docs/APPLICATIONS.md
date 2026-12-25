@@ -43,6 +43,8 @@ Immich 的 `cache` 容器同时承载后台任务队列，不能当作可随意�
 
 手动运维也可修改实例的 `config/immich.json` 中 `machineLearning.clip.modelName`，重新创建相册服务使挂载配置生效，然后在「管理 → 任务 → 智能搜索」执行「全部」。仅重启机器学习容器不会重建已有索引。重建期间搜索结果可能不完整；以图像/文本推理成功、索引数量持续增长及失败任务检查验收，不能只看容器启动。参考 [Immich 搜索配置与模型对比](https://docs.immich.app/features/searching/)。
 
+机器学习请求线程数不在通用模板中固定，采用 Immich 官方默认值（可见 CPU 核数）。实例可在运行目录的 `config/machine-learning.env` 设置 `MACHINE_LEARNING_REQUEST_THREADS=2` 等覆盖值；文件可省略，重新部署保留该文件。修改后需重建机器学习容器。worker 进程保持 1；增加请求并发可能提高资源峰值，不保证搜索延迟上限。
+
 部署回归检查：`python3 -B tests/verify-immich-preparation.py` 使用临时目录验证新建、配置保留和拒绝非法路径；`python3 -B tests/verify-immich-queue.py` 使用当前实例锁定的镜像建立独立、无网络端口的队列容器，验证待处理任务在容器重建后保留，证据写入运行目录。后者不会操作生产队列。
 
 ## 资源统计口径

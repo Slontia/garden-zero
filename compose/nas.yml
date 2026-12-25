@@ -250,10 +250,12 @@ services:
     image: ${IMMICH_ML_IMAGE}
     mem_limit: 3g
     restart: 'no'
+    env_file:
+      - path: ${NAS_HOST}/config/machine-learning.env
+        required: false
     environment:
       MACHINE_LEARNING_MODEL_REVISION: v2
       MACHINE_LEARNING_WORKERS: '1'
-      MACHINE_LEARNING_REQUEST_THREADS: '1'
       MACHINE_LEARNING_MODEL_TTL: '120'
       HTTP_PROXY: ${NAS_HTTP_PROXY:-}
       HTTPS_PROXY: ${NAS_HTTPS_PROXY:-}
