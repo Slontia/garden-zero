@@ -1,3 +1,4 @@
 # Isolated backup fixtures use the same supported library as the web image.
 cryptography==50.0.2
 pyflakes==3.4.0
+PyYAML==6.0.3

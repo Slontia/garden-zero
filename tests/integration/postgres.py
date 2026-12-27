@@ -59,7 +59,12 @@ def main():
     report = {'state': 'running', 'checks': [], 'image': IMAGE}
 
     def command(tail, **kwargs):
-        return subprocess.run(docker + tail, check=True, capture_output=True, text=True, timeout=90, **kwargs).stdout.strip()
+        try:
+            return subprocess.run(docker + tail, check=True, capture_output=True, text=True, timeout=90, **kwargs).stdout.strip()
+        except subprocess.CalledProcessError as error:
+            # This fixture uses public credentials only; retain the actual daemon failure.
+            print((error.stderr or '')[-8000:], file=sys.stderr)
+            raise
 
     def sql(query, name=source):
         return command(['exec', name, 'psql', '-X', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-Atc', query])
