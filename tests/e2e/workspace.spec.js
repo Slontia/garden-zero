@@ -84,3 +84,67 @@ test('unknown backup requires explicit confirmation and cannot reuse old plan', 
   const rejected = await page.request.post('/api/action', {data:{action:'app-upgrade',app:'joplin',operation:'apply',plan_id:'stale'},headers:{'X-NAS-Request':'1'}});
   expect(rejected.status()).toBe(400);
 });
+
+
+test('compact backup metrics keep recovery details collapsed and preserve them on refresh', async ({page,request}) => {
+  const captured='2026-01-01T00:00:00+00:00', pending='2026-01-02T00:00:00+00:00';
+  const account={id:'fixture',name:'测试网盘',state:'ready',auto_backup:true,
+    backup:{state:'running',progress:{resource:'data',total_bytes:null,verified_bytes:1048576,stale:false}},
+    coverage:{resources:[{resource:'data',committed:true,captured_at:captured,pending_at:pending},{resource:'database',committed:true,captured_at:null}],newer_files:'yes'}};
+  const publish=()=>fixture(request,'cloud-progress',{cloud:{prepared:true,accounts:[account]}});
+  await publish();await login(page);await page.getByRole('link',{name:'备份',exact:true}).click();
+  await expect(page.locator('.cloud-metric')).toHaveCount(3);
+  await expect(page.locator('.cloud-verified dd')).toHaveText('1.0 MiB');
+  await expect(page.locator('.cloud-remaining')).toBeHidden();
+  await expect(page.locator('.cloud-capture-target')).toBeHidden();
+  await expect(page.locator('.cloud-transferred')).toHaveCount(0);
+  await page.locator('.cloud-coverage summary').click();
+  await page.locator('.cloud-coverage summary').focus();
+  await expect(page.locator('.cloud-remaining')).toHaveText('总量尚未确定');
+  await expect(page.locator('.cloud-capture-target')).toContainText('2026');
+  await expect(page.locator('.cloud-coverage')).toContainText('捕获时间未记录');
+  account.backup.progress.verified_bytes=2097152;await publish();
+  await expect(page.locator('.cloud-verified dd')).toHaveText('2.0 MiB',{timeout:10000});
+  await expect(page.locator('.cloud-remaining')).toBeVisible();
+  await expect(page.locator('.cloud-coverage summary')).toBeFocused();
+  account.backup.progress.remaining_bytes=2097152;await publish();
+  await expect(page.locator('.cloud-remaining')).toHaveText('2.0 MiB',{timeout:10000});
+  account.backup.progress.stale=true;await publish();
+  await expect(page.locator('.cloud-verified dd')).toHaveText('待确认',{timeout:10000});
+  await expect(page.locator('.cloud-remaining')).toHaveText('待确认（状态已过期）');
+  account.backup.state='failed';await publish();await expect(page.locator('.cloud-metrics')).toHaveCount(0,{timeout:10000});
+  await expect(page.locator('.cloud-remaining')).toHaveCount(0);
+  expect(await page.locator('progress').count()).toBe(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+});
+
+test('compact live metrics distinguish transfer, waiting and unavailable reports', async ({page,request}) => {
+  const now=Date.now()/1000;
+  const account={id:'live-fixture',name:'实时网盘',state:'ready',auto_backup:true,
+    backup:{state:'running',progress:{task:'one',resource:'data',uploaded_bytes:2097152,downloaded_bytes:1048576,verified_bytes:1048576,uploaded_recent_speed:1024,downloaded_recent_speed:512,updated_at:now,last_progress_at:now,activity:'progressing',stale:false}}};
+  const publish=()=>fixture(request,'cloud-progress',{cloud:{prepared:true,accounts:[account]}});
+  await publish();await login(page);await page.getByRole('link',{name:'备份',exact:true}).click();
+  await expect(page.locator('.cloud-upload-speed dd')).toHaveText('1.0 KiB/s');
+  await expect(page.locator('.cloud-read-speed dd')).toHaveText('512 B/s');
+  await expect(page.locator('.cloud-account-heading .cloud-activity-state')).toHaveText('正在推进');
+  await expect(page.locator('.cloud-progress-time')).toHaveCount(0);
+  if(test.info().project.name==='mobile')await page.setViewportSize({width:320,height:800});
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await page.screenshot({path:test.info().outputPath('compact-backup.png'),fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+  account.backup.progress={...account.backup.progress,uploaded_recent_speed:0,downloaded_recent_speed:0,activity:'waiting',updated_at:Date.now()/1000,last_progress_at:now-60};await publish();
+  await expect(page.locator('.cloud-activity-state')).toHaveText('等待进展',{timeout:10000});
+  await expect(page.locator('.cloud-upload-speed dd')).toHaveText('0 B/s');
+  await expect(page.locator('.cloud-progress-time')).toContainText('最近进展');
+  account.backup.progress={...account.backup.progress,stale:true,activity:'stale',uploaded_recent_speed:999};await publish();
+  await expect(page.locator('.cloud-activity-state')).toHaveText('进度更新中断',{timeout:10000});
+  await expect(page.locator('.cloud-upload-speed dd')).toHaveText('未知');
+  account.backup.progress={task:'two',resource:'data',stale:false,activity:'observing'};await publish();
+  await expect(page.locator('.cloud-verified dd')).toHaveText('未知',{timeout:10000});
+  await expect(page.locator('.cloud-upload-speed dd')).toHaveText('待测');
+  await page.route('**/api/status',route=>route.abort());
+  await expect(page.locator('.cloud-activity-state')).toHaveText('进度更新中断',{timeout:10000});
+  await expect(page.locator('.cloud-upload-speed dd')).toHaveText('未知');
+  await page.unroute('**/api/status');
+  account.backup.state='success';await publish();await expect(page.locator('.cloud-metrics')).toHaveCount(0,{timeout:10000});
+});

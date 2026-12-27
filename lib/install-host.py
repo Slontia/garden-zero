@@ -67,7 +67,7 @@ TOOLS += ['nas_registry.py','nas_lifecycle_plan.py','nas_commands.py','nas_state
 
 TOOLS += ['nas_log_redaction.py','nas_cloud_state.py','nas_recovery_secret.py','nas_cloud_scheduler.py','nas_recovery_state.py','nas_upgrade_guard.py','nas_config_sources.py']
 
-TOOLS += ['nas_cold_backup.py']
+TOOLS += ['nas_cold_backup.py','nas_backup_coverage.py']
 
 TOOLS += ['nas_database_adapters.py','nas_immich_database.py']
 

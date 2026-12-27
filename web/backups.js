@@ -38,21 +38,63 @@ function wireBackupHelp(root=document){
   button.onkeydown=event=>{if(event.key==='Escape'){help.dataset.dismissed='true';event.stopPropagation()}};button.onfocus=button.onmouseenter=()=>{delete help.dataset.dismissed;const rect=button.getBoundingClientRect(),width=Math.min(300,innerWidth-32);tip.style.left=Math.max(16,Math.min(rect.left,innerWidth-width-16))+'px';tip.style.top=Math.max(12,Math.min(rect.bottom+8,innerHeight-tip.getBoundingClientRect().height-12))+'px'};button.onblur=()=>{delete help.dataset.dismissed};help.append(button,tip);
  }
 }
-async function refresh(){try{let d=await request('/api/status'),blocked=Boolean(d.storage_blocked);window.viewStatus=d;document.querySelector('#storage-alert').hidden=!blocked;renderBackupHistory(d.backup_history||[]);renderCloud(d.cloud,blocked);pageNotice(null);let badge=document.querySelector('#connection-badge');badge.className='connection-badge online';badge.textContent='管理服务已连接'}catch(e){pageNotice(e.message);let badge=document.querySelector('#connection-badge');badge.className='connection-badge warning';badge.textContent='连接暂时中断'}}
+let refreshGeneration=0,appliedRefresh=0;
+async function refresh(){const generation=++refreshGeneration;try{let d=await request('/api/status');if(generation<appliedRefresh)return;appliedRefresh=generation;let blocked=Boolean(d.storage_blocked);window.viewStatus=d;document.querySelector('#storage-alert').hidden=!blocked;renderBackupHistory(d.backup_history||[]);renderCloud(d.cloud,blocked);pageNotice(null);let badge=document.querySelector('#connection-badge');badge.className='connection-badge online';badge.textContent='管理服务已连接'}catch(e){if(generation<appliedRefresh)return;appliedRefresh=generation;for(const account of window.viewStatus?.cloud?.accounts||[]){if(account.backup?.progress)account.backup.progress={...account.backup.progress,stale:true,activity:'stale'}}if(window.viewStatus)renderCloud(window.viewStatus.cloud,Boolean(window.viewStatus.storage_blocked));pageNotice(e.message);let badge=document.querySelector('#connection-badge');badge.className='connection-badge warning';badge.textContent='连接暂时中断'}}
 decorateIcons();wireBackupHelp();refresh();setInterval(refresh,3000);
 
 let cloudSession=null,cloudTimer=null,cloudBusy=false,cloudReauthorize=null,cloudGeneration=0;
 let pendingCloudActions=new Map(),deletingCloud=null;
 function progressBytes(value){if(!Number.isFinite(value)||value<0)return '未知';for(const [unit,base] of [['GiB',1073741824],['MiB',1048576],['KiB',1024]])if(value>=base)return (value/base).toFixed(1)+' '+unit;return Math.round(value)+' B'}
-function renderCloudRemaining(info,progress,backup){
- const complete=progress&&Number.isFinite(progress.total_bytes)&&progress.verified_bytes>=progress.total_bytes;
- const remaining=complete?0:progress&&!progress.stale&&Number.isFinite(progress.remaining_bytes)?progress.remaining_bytes:null;
- const text=remaining!==null?(progress.total_is_estimate?'约 ':'')+progressBytes(remaining):backup?.state==='success'?'0 B':'统计中';
- const row=node('p','剩余未同步：'+text,'muted cloud-remaining');
- const help=node('span','','backup-help');help.dataset.help='当前已捕获任务的剩余量；不预扫全部文件。源数据的新变化会在后续任务捕获。总量未知或进度过期时显示统计中，历史成功不代表此刻没有新变化。';row.append(help);info.append(row);
+function progressAge(value){
+ if(!Number.isFinite(value)||value<=0)return '尚未观测到';
+ const seconds=Math.max(0,Math.floor(Date.now()/1000-value));
+ return seconds<60?seconds+' 秒前':seconds<3600?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒前':Math.floor(seconds/3600)+' 小时前';
+}
+function cloudMetric(label,value,className){
+ const metric=node('div','','cloud-metric '+className),amount=node('dd');
+ const match=/^([\d.]+) (.+)$/.exec(value);
+ if(match)amount.append(node('span',match[1]),node('small',' '+match[2]));else amount.textContent=value;
+ metric.append(node('dt',label),amount);return metric;
+}
+function renderCloudRemaining(info,progress,backup,coverage){
+ if(progress&&Number.isFinite(progress.updated_at)&&Date.now()/1000-progress.updated_at>10)progress={...progress,stale:true,activity:'stale'};
+ const running=backup?.state==='running',fresh=running&&progress&&!progress.stale;
+ const names={data:'文件',database:'数据库',configuration:'配置'},resource=names[progress?.resource]||'当前资源';
+ if(running){
+  const activity=progress?.stale?'stale':progress?.activity||'observing';
+  const labels={progressing:'正在推进',waiting:'等待进展',observing:'获取进度',stale:'进度更新中断'};
+  const state=node('span',labels[activity]||labels.observing,'cloud-activity-state');state.dataset.state=activity;
+  info.querySelector('.cloud-account-heading').append(state);
+  const metrics=node('dl','','cloud-metrics');
+  const speed=value=>Number.isFinite(value)&&value>=0?progressBytes(value)+'/s':'待测';
+  metrics.append(cloudMetric(resource+'已校验',fresh?progressBytes(progress.verified_bytes):'待确认','cloud-verified'));
+  metrics.append(cloudMetric('上传速度',fresh?speed(progress.uploaded_recent_speed):'未知','cloud-upload-speed'));
+  metrics.append(cloudMetric('回读速度',fresh?speed(progress.downloaded_recent_speed):'未知','cloud-read-speed'));
+  info.append(metrics);
+  if(activity==='waiting'||activity==='stale')info.append(node('p',(activity==='stale'?'上次更新：'+progressAge(progress?.updated_at):'最近进展：'+progressAge(progress?.last_progress_at)),'muted cloud-progress-time'));
+ }
+ const details=node('details','','cloud-coverage');details.append(node('summary','备份详情'));
+ const fields=node('dl','','cloud-detail-fields');
+ const field=(label,value,className='')=>{fields.append(node('dt',label),node('dd',value,className))};
+ if(running){
+  const remaining=fresh&&Number.isFinite(progress.remaining_bytes)&&progress.remaining_bytes>=0?progress.remaining_bytes:null;
+  field('本批剩余',remaining!==null?(progress.total_is_estimate?'约 ':'')+progressBytes(remaining):progress?.stale?'待确认（状态已过期）':'总量尚未确定','cloud-remaining');
+  const pending=(coverage?.resources||[]).find(item=>item.resource===progress?.resource&&item.pending_at)||(coverage?.resources||[]).find(item=>item.pending_at);
+  if(pending)field('当前目标',backupTime(pending.pending_at)+' 捕获的数据','cloud-capture-target');
+ }
+ for(const item of coverage?.resources||[]){
+  const name=names[item.resource];if(!name)continue;
+  field(name+'恢复点',item.captured_at?backupTime(item.captured_at)+' 捕获':item.committed?'已有提交，捕获时间未记录':'尚无可确认的恢复点');
+ }
+ const newer=coverage?.newer_files;
+ field('后续变化',newer==='yes'?'文件有新变化，待后续任务捕获':newer==='not_observed'?'未发现文件新变化':'尚未确认','cloud-newer');
+ details.append(fields);
+ const note=node('p','已校验量属于当前资源；回读用于确认上传数据。增量流结束前总量可能未知，各资源的恢复点分别记录。','muted cloud-detail-note');details.append(note);info.append(details);
 }
 function renderCloud(cloud={},blocked=false){
- const accounts=cloud.accounts||[],root=document.querySelector('#cloud-accounts');root.replaceChildren();
+ const accounts=cloud.accounts||[],root=document.querySelector('#cloud-accounts');
+ const focusedDetails=document.activeElement?.matches('.cloud-coverage > summary')?document.activeElement.closest('.cloud-account')?.dataset.account:null;
+ const expanded=new Set([...root.querySelectorAll('.cloud-account')].filter(row=>row.querySelector('.cloud-coverage')?.open).map(row=>row.dataset.account));root.replaceChildren();
  if(cloud.capability?.available===false){document.querySelector('#cloud-add').disabled=true;document.querySelector('#cloud-state').textContent=cloud.capability.reason;document.querySelector('#cloud-state').hidden=false;return}
  for(const account of accounts){
   const verifying=account.state==='verifying',backing=account.backup?.state==='running';
@@ -70,12 +112,11 @@ function renderCloud(cloud={},blocked=false){
   }
   if(verifying){const loading=spinner();loading.setAttribute('aria-label','后台检查中');heading.append(loading)}
   info.append(heading);
-  renderCloudRemaining(info,account.backup?.progress,account.backup);
-  if(profile.user_name||profile.user_id){const help=node('span','','backup-help');help.dataset.help=[profile.user_name&&('用户名：'+profile.user_name),profile.user_id&&('用户 ID：'+profile.user_id)].filter(Boolean).join('；');heading.append(help)}
-  info.append(node('p','上次成功备份：'+backupTime(account.backup?.last_success),'muted cloud-last-backup'));
+  renderCloudRemaining(info,account.backup?.progress,account.backup,account.coverage);
+  info.append(node('p',account.backup?.last_success?'最近成功：'+backupTime(account.backup.last_success):'尚无成功记录','muted cloud-last-backup'));
   const actions=node('div','','actions cloud-account-actions');
   const remove=node('button','删除','secondary danger');remove.disabled=verifying||pending||blocked;remove.onclick=()=>askCloudDelete(account);actions.append(auto,remove);
-  row.append(info,actions);root.append(row);wireBackupHelp(row);
+  row.append(info,actions);root.append(row);if(expanded.has(account.id))row.querySelector('.cloud-coverage').open=true;wireBackupHelp(row);if(focusedDetails===account.id)row.querySelector('.cloud-coverage > summary').focus({preventScroll:true});
  }
  document.querySelector('#cloud-state').textContent='尚未连接网盘账号';document.querySelector('#cloud-state').hidden=accounts.length>0;
  document.querySelector('#cloud-add').disabled=blocked||!cloud.prepared;

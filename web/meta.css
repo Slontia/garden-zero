@@ -161,3 +161,25 @@
 .smb-address [data-copied] .copied-icon{display:block}
 #smb-state{font-size:12px;white-space:nowrap}
 @media(max-width:580px){.smb-address{order:3;flex-basis:100%}.smb-access .feature-row{row-gap:0}}
+
+/* Backup overview: one status, three live metrics, optional recovery details. */
+.cloud-account-info{min-width:0}
+.cloud-activity-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.cloud-activity-state::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.cloud-activity-state[data-state="progressing"]{color:var(--green)}
+.cloud-activity-state[data-state="stale"]{color:#a84136}
+.cloud-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;max-width:580px;margin:16px 0 8px}
+.cloud-metric{min-width:0}
+.cloud-metric+.cloud-metric{border-left:1px solid var(--line);padding-left:16px}
+.cloud-metric dd small{font-size:12px;font-weight:400;white-space:nowrap}
+.cloud-metric dt{font-size:12px;color:var(--muted);margin-bottom:5px}
+.cloud-metric dd{margin:0;font-size:22px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cloud-coverage{margin-top:4px;overflow-wrap:anywhere}
+.cloud-coverage summary{cursor:pointer;font-size:12px;color:var(--muted);padding:8px 0;min-height:32px;width:fit-content}
+.cloud-detail-fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;margin:8px 0;font-size:12px}
+.cloud-detail-fields dt{color:var(--muted)}
+.cloud-detail-fields dd{margin:0;font-variant-numeric:tabular-nums}
+.cloud-account-info .cloud-detail-note{max-width:580px;font-size:12px;margin:12px 0}
+.cloud-account-info .cloud-progress-time{margin:4px 0;font-size:12px}
+.cloud-account-info .cloud-last-backup{margin-top:4px;font-size:12px}
+@media(max-width:580px){.cloud-metrics{gap:10px;width:100%;margin-top:14px}.cloud-metric+.cloud-metric{padding-left:10px}.cloud-metric dd{font-size:17px}.cloud-account-info{width:100%}.cloud-detail-fields{gap:8px 12px}}

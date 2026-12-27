@@ -3,14 +3,14 @@
 import sys,tempfile,json,time,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
-from nas_backup_progress import Progress,current,enrich,baseline_size,_RATES,_ESTIMATES
+from nas_backup_progress import Progress,current,enrich,baseline_size,activity,_RATES,_ESTIMATES,_ACTIVITY
 from unittest.mock import patch
 from types import SimpleNamespace
 import subprocess
 from nas_backup_control import ACTIVE
 class Tests(unittest.TestCase):
  def setUp(self):
-  _RATES.clear();_ESTIMATES.clear()
+  _RATES.clear();_ESTIMATES.clear();_ACTIVITY.clear()
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.c={'host':self.temp.name};(Path(self.temp.name)/'state').mkdir();self.account={'id':'fixture','backup_job':{'task':'task'}}
   self.token=ACTIVE.set(type('Control',(),{'row':{'id':'task'}})());self.addCleanup(ACTIVE.reset,self.token)
  def test_partial_stats_are_deduplicated_and_retry_bytes_counted(self):
@@ -44,6 +44,33 @@ class Tests(unittest.TestCase):
   row={'task':'task','resource':'data','verified_bytes':300,'resumed_bytes':200,'total_bytes':None,'stale':False}
   with patch('nas_backup_progress.baseline_size',return_value=1000),patch('nas_backup_progress.time.monotonic',return_value=45):enrich(self.c,self.account,row)
   self.assertNotIn('eta_seconds',row)
+ def test_recent_rates_waiting_stale_and_task_reset(self):
+  def sample(at,count,**extra):
+   row={'task':'task','updated_at':at,'uploaded_bytes':count,'downloaded_bytes':0,'stale':False,**extra}
+   with patch('nas_backup_progress.time.time',return_value=at):activity(self.c,self.account,row)
+   return row
+  first=sample(100,20);self.assertIsNone(first['uploaded_recent_speed']);self.assertIsNone(first['last_progress_at'])
+  moved=sample(103,50);self.assertEqual(moved['uploaded_recent_speed'],10);self.assertEqual(moved['last_progress_at'],103);self.assertEqual(moved['activity'],'progressing')
+  heartbeat=sample(106,50);self.assertEqual(heartbeat['last_progress_at'],103)
+  sample(130,50);waiting=sample(136,50);self.assertEqual(waiting['activity'],'waiting');self.assertEqual(waiting['uploaded_recent_speed'],0)
+  stale=sample(150,60,stale=True);self.assertIsNone(stale['uploaded_recent_speed']);self.assertEqual(stale['activity'],'stale');self.assertEqual(stale['last_progress_at'],103)
+  reset=sample(153,10,task='new');self.assertIsNone(reset['uploaded_recent_speed']);self.assertIsNone(reset['last_progress_at'])
+ def test_worker_progress_timestamp_changes_only_on_advancement(self):
+  p=Progress(self.c,'fixture')
+  with patch('nas_backup_progress.time.time',return_value=100):p.update(force=True,verified_bytes=20)
+  with patch('nas_backup_progress.time.time',return_value=120):p.update(force=True,verified_bytes=20)
+  self.assertEqual(p.row['last_progress_at'],100);self.assertEqual(p.row['updated_at'],120)
+  with patch('nas_backup_progress.time.time',return_value=130):p.update(force=True,verified_bytes=0,resource='database')
+  self.assertEqual(p.row['last_progress_at'],100)
+  with patch('nas_backup_progress.time.time',return_value=140):p.transfer('downloaded')(b'{"stats":{"bytes":10}}')
+  self.assertEqual(p.row['last_progress_at'],140)
+ def test_activity_isolated_by_instance_and_persisted_timestamp(self):
+  row={'task':'task','updated_at':100,'uploaded_bytes':20,'stale':False,'last_progress_at':90}
+  with patch('nas_backup_progress.time.time',return_value=100):activity(self.c,self.account,row)
+  self.assertEqual(row['last_progress_at'],90)
+  other={'task':'task','updated_at':103,'uploaded_bytes':50,'stale':False}
+  with patch('nas_backup_progress.time.time',return_value=103):activity({'host':'other'},self.account,other)
+  self.assertIsNone(other['last_progress_at']);self.assertIsNone(other['uploaded_recent_speed'])
  def test_increment_does_not_use_full_snapshot_size(self):
   state={'accounts':{'fixture':{'data_pending':{'id':'a'*32,'parent':'b'*32}}}}
   (Path(self.c['host'])/'state/native-cloud.json').write_text(json.dumps(state))

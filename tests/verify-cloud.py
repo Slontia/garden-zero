@@ -133,6 +133,34 @@ class Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError): cloud.authorization(self.c, 'fixture')
         self.assertFalse(path.exists())
 
+    def test_requests_identify_the_client_without_browser_impersonation(self):
+        import io
+        with patch('urllib.request.build_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value = io.BytesIO(b'{"ok":true}')
+            self.assertTrue(cloud.request('https://fixture.invalid/')['ok'])
+        req = opener.return_value.open.call_args.args[0]
+        self.assertTrue(req.get_header('User-agent').startswith('GardenZero/'))
+        self.assertEqual(req.get_header('Accept'), 'application/json')
+
+    def test_edge_denial_is_not_account_permission_and_diagnostics_are_private(self):
+        import io, urllib.error
+        body = io.BytesIO(b'error code: 1010 refresh_token=must-stay-private')
+        error = urllib.error.HTTPError('https://fixture.invalid/?code=private',403,'Forbidden',{},body)
+        with patch('urllib.request.build_opener') as opener, patch.object(cloud,'event') as event:
+            opener.return_value.open.side_effect = error
+            with self.assertRaisesRegex(RuntimeError,'上游安全网关') as caught:
+                cloud.request('https://fixture.invalid/?code=private',c=self.c,service='扫码授权服务')
+        self.assertTrue(body.closed)
+        self.assertNotIn('private',str(caught.exception))
+        self.assertNotIn('private',str(event.call_args))
+        self.assertEqual(event.call_args.kwargs['edge_code'],1010)
+
+    def test_gateway_token_failure_does_not_require_cloud_reauthorization(self):
+        (self.host/'secrets/cloud-bridge-token').write_text('fixture-token')
+        with patch.object(cloud,'request',return_value={'code':401,'message':'token is invalidated'}), patch.object(cloud,'event'):
+            with self.assertRaisesRegex(RuntimeError,'本机网盘网关管理凭据失效'):
+                cloud.api(self.c,'/api/admin/storage/list')
+
     def test_network_failure_redacts_credentials(self):
         with patch('urllib.request.build_opener') as opener:
             opener.return_value.open.side_effect = RuntimeError('https://secret.invalid/?refresh_token=private')

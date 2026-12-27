@@ -111,7 +111,7 @@ class Manager:
  def database(self,account,repo,journal):
   from nas_pg_backup import Client
   from nas_pg_stream import lsn,Gap
-  ident=account['id'];local=self.state.snapshot()['accounts'].get(ident,{});client=Client(self.c);identity=client.identity();pending=local.get('database_pending')
+  ident=account['id'];local=self.state.snapshot()['accounts'].get(ident,{});client=Client(self.c);capture_started=now();identity=client.identity();pending=local.get('database_pending')
   if pending and any(pending.get('identity',{}).get(key)!=identity.get(key) for key in ('system','timeline','image')):
    # A migrated cluster must not recover/publish an old pending WAL/base as
    # its current success. Keep remote history; discard only local resume intent.
@@ -139,12 +139,12 @@ class Manager:
     if pending:
      tag=pending['identity'];point=pending['id'];parent=pending['parent'];start=tag['start_lsn'];end=tag['end_lsn']
      if tag['system']!=identity['system'] or tag['timeline']!=identity['timeline']:raise Gap('Pending WAL timeline changed; new baseline required')
-    elif start is not None:point=secrets.token_hex(16);parent=head['commit'];tag={'kind':'postgres-wal',**identity,'start_lsn':start,'end_lsn':end}
+    elif start is not None:point=secrets.token_hex(16);parent=head['commit'];tag={'kind':'postgres-wal',**identity,'capture_started_at':capture_started,'start_lsn':start,'end_lsn':end}
     if start is not None:factory=lambda:client.wal(start,end,identity,check=self.guard)
   if factory is None:
    floor=self.c.get('critical_image_outer_free',self.c['critical_outer_free'])
    if shutil.disk_usage(database_parent(self.c)).free<floor+256*1024**2:raise BudgetExceeded('Internal reserve insufficient for an online physical base')
-   point=secrets.token_hex(16);tag={'kind':'postgres-base',**identity,'attempt':point};factory=lambda:client.base(point,check=self.guard)
+   point=secrets.token_hex(16);tag={'kind':'postgres-base',**identity,'capture_started_at':capture_started,'attempt':point};factory=lambda:client.base(point,check=self.guard)
   self.state.account(ident,database_pending={'id':point,'identity':tag,'parent':parent})
   try:
    with factory() as producer:manifest=repo.upload('database',point,producer,journal,producer=tag,parent=parent,minimum=local.get('database_sequence',0),finish=producer.finish,check=self.guard)
@@ -205,6 +205,10 @@ class Manager:
      results={}
      for name,capture in [('data',self.data),('database',self.database),('configuration',self.configuration)]:
       self.guard();manifest=capture(account,repo,journal);results[name]={'commit':manifest['id'],'sequence':manifest['sequence'],'bytes':manifest['bytes']}
+      from nas_backup_coverage import committed
+      evidence=committed(name,manifest,self.state.snapshot())
+      def record_coverage(state):state['accounts'].setdefault(ident,{}).setdefault('resource_coverage',{})[name]=evidence
+      self.state.update(record_coverage)
      record.update(state='success',phase='complete',last_success=now(),finished=now(),resources=results,last_error=None,last_error_at=None)
     finally:journal.close()
    event(self.c,'native-backup-success',ident,resources=record['resources']);return record

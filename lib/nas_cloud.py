@@ -38,6 +38,9 @@ def summary(c):
         if row['backup'].get('state')=='running' and not process_alive(account.get('backup_job')):row['backup']['state']='interrupted'
         from nas_backup_progress import current as backup_progress
         if row['backup'].get('state')=='running':row['backup']['progress']=backup_progress(c,account)
+        if c.get('cloud_backup_engine')=='btrfs-v1':
+            from nas_backup_coverage import summary as coverage_summary
+            row['coverage']=coverage_summary(c,account)
         row['profile']={k:v for k,v in (account.get('profile') or {}).items() if k in ('name','nick_name','user_name','user_id')}
         if account['state'] in ('verifying','initializing'):
             row['state']='verifying' if verification_alive(account) else 'failed'
@@ -150,26 +153,41 @@ from nas_cloud_state import event
 
 from nas_cloud_state import update_account
 
-def request(url, data=None, token=None, opener=None):
-    headers = {'Content-Type': 'application/json'}
+def request(url, data=None, token=None, opener=None, *, c=None, service='网盘接口'):
+    headers = {'Content-Type': 'application/json', 'Accept': 'application/json',
+               'User-Agent': 'GardenZero/1.0 (+https://github.com/Slontia/garden-zero)'}
     if token: headers['Authorization'] = token
     req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None, headers=headers)
     try:
         with (opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))).open(req, timeout=20) as response:
             return json.loads(response.read(2 * 1024 * 1024))
     except urllib.error.HTTPError as error:
-        hint={401:'请重新授权',403:'请检查账号权限',429:'请求过于频繁，请稍后重试'}.get(error.code,'请稍后重试')
-        raise RuntimeError('网盘接口返回 HTTP '+str(error.code)+'，'+hint) from None
+        try:
+            try: body = error.read(4096)
+            except OSError: body = b''
+            edge_rejected = error.code == 403 and b'error code: 1010' in body
+        finally:
+            error.close()
+        if c is not None:
+            # Never persist query strings, response bodies, cookies or credentials.
+            event(c, 'cloud-http-failed', service=service, host=urllib.parse.urlsplit(url).hostname,
+                  status=error.code, edge_code=1010 if edge_rejected else None)
+        if edge_rejected:
+            raise RuntimeError(service+'被上游安全网关拒绝（HTTP 403 / 1010），不代表网盘账号权限不足') from None
+        hint={401:'接口凭据未通过验证',403:'请求被拒绝，不能据此判断网盘授权已失效',429:'请求过于频繁，请稍后重试'}.get(error.code,'请稍后重试')
+        raise RuntimeError(service+'返回 HTTP '+str(error.code)+'，'+hint) from None
     except Exception:
         # Exception URLs/bodies may contain authorization codes or tokens.
-        raise RuntimeError('网盘接口请求失败，后台将自动检查网络连接') from None
+        raise RuntimeError(service+'请求失败，后台将自动检查网络连接') from None
 
 def api(c, path, data=None):
     token = (Path(c['host']) / 'secrets/cloud-bridge-token').read_text().strip()
     from nas_ports import local
-    result = request(local(c, 'cloud', path), data, token)
+    result = request(local(c, 'cloud', path), data, token, c=c, service='本机网盘网关')
     if result.get('code') != 200:
         event(c,'gateway-api-failed',endpoint=path,code=result.get('code'),diagnostic=str(result.get('message',''))[:3000])
+        if result.get('code') in (401, 403):
+            raise RuntimeError('本机网盘网关管理凭据失效，需要维护连接组件；重新扫码不能修复此问题')
         message=str(result.get('message','')).lower().replace('_','').replace(' ','')
         if any(code in message for code in ('invalidrefreshtoken','refreshtokenexpired','invalidgrant')):
             raise RuntimeError('云盘授权已失效，请点击警告图标重新授权')
@@ -204,7 +222,7 @@ def authorize_start(c, provider, name, account=None):
         if item.get('backup',{}).get('state')=='running' and process_alive(item.get('backup_job')):raise RuntimeError('请等待当前备份结束后再重新授权')
     jar = http.cookiejar.CookieJar()
     query = urllib.parse.urlencode({'driver': 'alicloud', 'driver_txt': 'alicloud_qr', 'server_use': 'true', 'server_set': 'true'})
-    data = request(BROKER + '/alicloud/requests?' + query, opener=broker(jar))
+    data = request(BROKER + '/alicloud/requests?' + query, opener=broker(jar), c=c, service='扫码授权服务')
     url, sid = data.get('text', ''), data.get('sid', '')
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != 'https' or parsed.hostname not in ('openapi.alipan.com', 'openapi.aliyundrive.com', 'www.aliyundrive.com', 'www.alipan.com') or not re.fullmatch(r'[A-Za-z0-9_-]{1,256}', sid):
@@ -226,14 +244,14 @@ def authorization(c, session):
 
 def authorize_poll(c, session):
     data = authorization(c, session)
-    status = request('https://openapi.alipan.com/oauth/qrcode/' + data['sid'] + '/status').get('status')
+    status = request('https://openapi.alipan.com/oauth/qrcode/' + data['sid'] + '/status', c=c, service='阿里云盘扫码状态接口').get('status')
     if status in ('WaitLogin', 'ScanSuccess'):
         return {'state': 'scanned' if status == 'ScanSuccess' else 'waiting'}
     if status != 'LoginSuccess': raise RuntimeError('授权已过期或取消，请重新扫码')
     jar = http.cookiejar.CookieJar()
     for item in data['cookies']:
         jar.set_cookie(http.cookiejar.Cookie(0, item['name'], item['value'], None, False, item['domain'], True, item['domain'].startswith('.'), item['path'], True, item['secure'], None, True, None, None, {}, False))
-    token = request(BROKER + '/alicloud/callback?' + urllib.parse.urlencode({'code': data['sid'], 'grant_type': 'authorization_code'}), opener=broker(jar))
+    token = request(BROKER + '/alicloud/callback?' + urllib.parse.urlencode({'code': data['sid'], 'grant_type': 'authorization_code'}), opener=broker(jar), c=c, service='扫码授权服务')
     if not token.get('refresh_token'): raise RuntimeError('未获得网盘授权，请重新扫码')
     account = attach(c, data, token['refresh_token'])
     (Path(c['host']) / 'secrets/cloud-authorization.json').unlink(missing_ok=True)

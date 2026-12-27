@@ -64,7 +64,7 @@ def main():
             if any(upgrades.state(c, app).get('state') in ('checking', 'applying')
                    for app, spec in nas_apps.APPS.items() if spec.get('upgrade')):
                 raise RuntimeError('A fixture task is still running')
-            state.update(coverage=coverage, smb=False, commands=[])
+            state.update(coverage=coverage, smb=False, commands=[], cloud={})
             state['release'].set()
             if state['backup_thread']: state['backup_thread'].join(3)
             state['release'].clear()
@@ -101,7 +101,7 @@ def main():
                 apps[ident] = app
             return {'docker': 'ready', 'apps': apps, 'resources': {}, 'git': {'keys': [], 'repositories': []},
                     'data_access': {'state': 'verified'}, 'file_access': {'mode': 'full_sync'},
-                    'syncthing': {}, 'storage_blocked': False, 'operations': {}, 'ports': {}}
+                    'cloud': copy.deepcopy(state.get('cloud',{})), 'syncthing': {}, 'storage_blocked': False, 'operations': {}, 'ports': {}}
 
         def file_access(config):
             on = state['smb']
@@ -147,6 +147,7 @@ def main():
                     if action == 'reset': reset(body.get('coverage', 'verified'))
                     elif action == 'backup': start_backup()
                     elif action == 'release': state['release'].set()
+                    elif action == 'cloud-progress': state['cloud'] = body['cloud']
                     else: raise ValueError('Unknown fixture control')
                     return self.json(200, {'ok': True})
                 except Exception as error: return self.json(400, {'error': str(error)})

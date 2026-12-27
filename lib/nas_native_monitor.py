@@ -23,7 +23,10 @@ def maintain(c):
    manager.state.update(lambda s:s.update(drop_requested=True,drop_reason=reason))
    audit(c,'native-checkpoint-reclamation-requested',str(error))
  else:
-  if not state.get('drop_requested'):return
+  if not state.get('drop_requested'):
+   from nas_backup_coverage import observe
+   observe(c,manager.snapshots)
+   return
  # Never hold state/account locks while asking the active job to finish.
  operation=status(c)['operation']
  if operation.get('state') in ('running','cancelling'):
