@@ -34,3 +34,22 @@ def advertised(c):
  result.update(public)
  if len({result[key] for key in TCP})!=len(TCP):raise RuntimeError('Public TCP endpoints must use distinct ports')
  return result
+
+
+def public_hosts(c):
+ """Declared client DNS/IP names; no DNS edits or listener changes here."""
+ import ipaddress,re
+ value=c.get('network_listeners',{}).get('public_hosts',{})
+ if not isinstance(value,dict) or set(value)-TCP:
+  raise RuntimeError('Expected registered TCP endpoint host names')
+ result={}
+ for key,host in value.items():
+  if not isinstance(host,str) or not host or len(host)>253 or '%' in host:
+   raise RuntimeError('Invalid public TCP host')
+  try:result[key]=str(ipaddress.ip_address(host));continue
+  except ValueError:pass
+  host=host.rstrip('.')
+  if not host or any(not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',label) for label in host.split('.')):
+   raise RuntimeError('Expected a DNS name or IP without scheme, path or port')
+  result[key]=host.lower()
+ return result

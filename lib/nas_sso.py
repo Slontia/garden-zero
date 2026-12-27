@@ -38,5 +38,7 @@ def validate_ingress(c):
  return {'state':'external','domain':remote['name']}
 
 if __name__=='__main__':
- from nasctl import cfg,lock
- with lock():print(json.dumps(prepare(cfg())))
+ from nas_configuration import cfg
+ from nas_operations import lock
+ c=cfg()
+ with lock(c=c):print(json.dumps(prepare(c)))

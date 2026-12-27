@@ -40,6 +40,18 @@ class Tests(unittest.TestCase):
    self.assertTrue(self.m.state.snapshot()['accounts']['target']['database_force_base']);self.assertEqual(self.repo.head('database')['commit'],self.old['id'])
    fresh=self.m.database({'id':'target'},self.repo,self.j)
   self.assertEqual(fresh['producer']['kind'],'postgres-base');self.assertIsNone(fresh['parent']);self.assertEqual(fresh['sequence'],2);result=io.BytesIO();self.repo.restore(self.old['id'],result.write);self.assertEqual(result.getvalue(),b'previous-base')
+ def test_migrated_cluster_never_recovers_old_pending_commit(self):
+  old_identity={**self.identity,'kind':'postgres-base'}
+  self.m.state.account('target',database_pending={'id':self.old['id'],'identity':old_identity,'parent':None})
+  self.identity={**self.identity,'system':'new-cluster'}
+  with patch('nas_pg_backup.Client',self.client):fresh=self.m.database({'id':'target'},self.repo,self.j)
+  self.assertEqual(fresh['producer']['system'],'new-cluster');self.assertIsNone(fresh['parent'])
+  self.assertNotEqual(fresh['id'],self.old['id']);self.assertEqual(self.repo.manifest(self.old['id'])['producer']['system'],'fixture')
+ def test_unprepared_cluster_fails_before_file_transport(self):
+  self.m.reconcile_creations=lambda:None;self.m.collect=lambda:None
+  with patch('nas_pg_backup.Client',side_effect=IntegrityError('cluster identity changed')),patch('nas_native.RcloneStore') as transport,patch('nas_cloud_state.update_account'),patch('nas_cloud_state.event'):
+   with self.assertRaises(IntegrityError):self.m.backup({'id':'target'})
+   transport.assert_not_called()
  def test_source_flush_rollback_refused(self):
   self.identity['flush_lsn']='0/32'
   with patch('nas_pg_backup.Client',self.client):

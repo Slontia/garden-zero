@@ -6,40 +6,24 @@ from nas_backup_control import Interrupted, check, run as backup_run
 import base64, contextlib, datetime, fcntl, hashlib, http.cookiejar, json, os, re, secrets, subprocess, tempfile, time, threading, stat
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
+from nas_locks import BusyError
 
-from nas_runtime import DOCKER
-BROKER = 'https://api.oplist.org.cn'
+from nas_runtime import docker
+BROKER = 'https://api.oplist.org'
 BRIDGE = 'http://127.0.0.1:5244'
 EVENT_LIMIT=4*1024**2
 EVENT_ARCHIVES=2
 PROVIDERS = {'aliyun': {'name': '阿里云盘', 'driver': 'AliyundriveOpen'}}
 
-def save(path, value):
-    path = Path(path)
-    if path.is_symlink():
-        raise RuntimeError('Refusing linked cloud configuration')
-    fd, temporary = tempfile.mkstemp(prefix='.cloud-', dir=path.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w') as stream:
-            json.dump(value, stream, ensure_ascii=False); stream.flush(); os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if Path(temporary).exists(): Path(temporary).unlink()
+from nas_cloud_state import save
 
-def read(path, default):
-    return json.loads(path.read_text()) if path.is_file() else default
+from nas_cloud_state import read
 
-def metadata(c):
-    return read(Path(c['host']) / 'state/cloud-accounts.json', {'schema': 1, 'accounts': []})
+from nas_cloud_state import metadata
 
-def process_alive(job):
-    job=job or {}
-    try:
-        return Path('/proc',str(job['pid']),'stat').read_text().split()[21]==job['process_start']
-    except (OSError,KeyError,IndexError):return False
+from nas_cloud_state import process_alive
 
-def verification_alive(account):return process_alive(account.get('verification'))
+from nas_cloud_state import verification_alive
 
 def summary(c):
     rows=[]
@@ -82,7 +66,8 @@ def start_verification(c,ident,*,diagnostic=False):
     save(Path(c['host'])/'state/cloud-accounts.json',value)
     def work():
         try:
-            from nasctl import LOCK_ROOT
+            from nas_operations import directory
+            LOCK_ROOT=directory(c)
             # The initiating HTTP request releases its lifecycle lock before this worker proceeds.
             with (LOCK_ROOT/'lifecycle.lock').open('a') as lifecycle:
                 while True:
@@ -159,40 +144,11 @@ def retry_due(c, snapshot, previous):
         if account.get('verified_at') and marker.stat().st_mtime>=datetime.datetime.fromisoformat(account['verified_at']).timestamp():return True
     return False
 
-@contextlib.contextmanager
-def account_lock(c,blocking=False):
-    with (Path(c['host']) / 'state/cloud-account.lock').open('a') as stream:
-        try: fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        except BlockingIOError: raise RuntimeError('网盘账号操作正在进行，请稍后重试')
-        yield
+from nas_cloud_state import account_lock
 
-def event(c,operation,ident=None,**detail):
-    from nas_apps import clean_log
-    path=Path(c['host'])/'logs/cloud-events.jsonl';path.parent.mkdir(exist_ok=True)
-    record={'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'operation':operation,'account':ident,**detail}
-    line=clean_log(json.dumps(record,ensure_ascii=False))
-    line=re.sub(r'Bearer\s+[A-Za-z0-9._~-]+','Bearer [redacted]',line,flags=re.I)
-    line=re.sub(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+','[redacted-token]',line)
-    payload=(line+'\n').encode()
-    if len(payload)>65536:
-        payload=(json.dumps({'time':record['time'],'operation':operation,'account':ident,'detail_truncated':True,'diagnostic':line.encode()[:32768].decode(errors='ignore')},ensure_ascii=False)+'\n').encode()
-    guard=path.with_name('.cloud-events.lock')
-    lockfd=os.open(guard,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-    with os.fdopen(lockfd,'a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        if any(candidate.is_symlink() for candidate in [path]+[path.with_name(path.name+'.'+str(i)) for i in range(1,EVENT_ARCHIVES+1)]):raise RuntimeError('Linked cloud diagnostic log refused')
-        if path.exists() and path.stat().st_size+len(payload)>EVENT_LIMIT:
-            for i in range(EVENT_ARCHIVES-1,0,-1):
-                source=path.with_name(path.name+'.'+str(i))
-                if source.exists():os.replace(source,path.with_name(path.name+'.'+str(i+1)))
-            os.replace(path,path.with_name(path.name+'.1'))
-        fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
-        with os.fdopen(fd,'ab') as stream:stream.write(payload)
+from nas_cloud_state import event
 
-def update_account(c,ident,**changes):
-    with account_lock(c,blocking=True):
-        value=metadata(c);account=next(a for a in value['accounts'] if a['id']==ident);account.update(changes)
-        save(Path(c['host'])/'state/cloud-accounts.json',value)
+from nas_cloud_state import update_account
 
 def request(url, data=None, token=None, opener=None):
     headers = {'Content-Type': 'application/json'}
@@ -314,7 +270,7 @@ def command(c, args, source=None, input=None, live_data=None):
     versions = read(Path(c['host']) / 'config/versions.json', {})
     image = versions['CLOUD_BACKUP_IMAGE']['image']
     worker='nas-backup-'+uuid.uuid4().hex
-    cmd = DOCKER + ['run', '--rm', '--name',worker, '--label', 'nas.purpose=cloud-backup', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges:true',
+    cmd = docker(c) + ['run', '--rm', '--name',worker, '--label', 'nas.purpose=cloud-backup', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges:true',
         '--network', c['project'] + '_default', '--tmpfs', '/tmp:size=256m', '--memory', '768m', '-e', 'HOME=/tmp',
         '-e', 'HTTP_PROXY=', '-e', 'HTTPS_PROXY=', '-e', 'ALL_PROXY=', '-e', 'http_proxy=', '-e', 'https_proxy=', '-e', 'all_proxy=', '-e', 'NO_PROXY=*',
         '--mount', f"type=bind,source={c['host']}/secrets/cloud-rclone.conf,target=/credentials/rclone.conf,readonly",
@@ -330,7 +286,7 @@ def command(c, args, source=None, input=None, live_data=None):
     try:
         result = backup_run(cmd, input=input, text=True, capture_output=True, timeout=7200 if long_running else 180)
     except BaseException:
-        try:subprocess.run(DOCKER+['stop','--time','10',worker],capture_output=True,timeout=20)
+        try:subprocess.run(docker(c)+['stop','--time','10',worker],capture_output=True,timeout=20)
         except subprocess.SubprocessError:pass
         raise
     if result.returncode:
@@ -354,7 +310,7 @@ def configure_transport(c,account,folder):
         private[ident] = password; save(privatepath, private)
     # rclone's obscure format is transport configuration, not encryption at rest.
     version = read(Path(c['host']) / 'config/versions.json', {})['RCLONE_IMAGE']['image']
-    result = subprocess.run(DOCKER + ['run', '--rm', '-i', '--network', 'none', version, 'obscure', '-'], input=private[ident], text=True, capture_output=True, timeout=20, check=True)
+    result = subprocess.run(docker(c) + ['run', '--rm', '-i', '--network', 'none', version, 'obscure', '-'], input=private[ident], text=True, capture_output=True, timeout=20, check=True)
     configpath = Path(c['host']) / 'secrets/cloud-rclone.conf'
     # Each account has its own constrained WebDAV user, common worker transport.
     import configparser
@@ -371,7 +327,7 @@ def configure_transport(c,account,folder):
 
 def verify_native(c,ident,*,diagnostic=False):
     """Remote checks never hold the global account/config lock."""
-    from nas_native import password
+    from nas_recovery_secret import password
     from nas_objects import RcloneStore
     from nas_stream import Repository,new_root
     account=next(a for a in metadata(c)['accounts'] if a['id']==ident)
@@ -515,7 +471,7 @@ def backup(c,source,identifiers=None,automatic=False,*,online=False):
             completed=next((json.loads(line) for line in reversed(output.splitlines()) if line.startswith('{') and json.loads(line).get('message_type')=='summary'),{})
             if not completed.get('snapshot_id'):raise RuntimeError('远端未确认完整快照，不能记录成功')
             if online:
-                from nasctl import volume
+                from nas_volume import volume
                 volume(c)  # Reject a missing/replaced live source volume, not ordinary online changes.
             record['phase']='checking';update_account(c,ident,backup=record)
             if online and ACTIVE.get():ACTIVE.get().update(phase='checking')
@@ -549,6 +505,11 @@ def wait_for_committed_marker(source,attempts=91):
         time.sleep(1)
 
 def start_backup(c,ident=None,*,automatic=False,reuse=False):
+    from nas_maintenance import backup_admission
+    with backup_admission(c):
+        return _start_backup(c,ident,automatic=automatic,reuse=reuse)
+
+def _start_backup(c,ident=None,*,automatic=False,reuse=False):
     from nas_native_config import require_cloud
     require_cloud(c)
     from nas_native_config import enabled as native_enabled
@@ -581,15 +542,15 @@ def start_backup(c,ident=None,*,automatic=False,reuse=False):
         statepath=Path(c['host'])/'state/cloud-backup.json';previous=read(statepath,{})
         record={'state':'running','started':now,'last_success':previous.get('last_success')};save(statepath,record)
         try:
-            from nasctl import lock
+            from nas_operations import lock
             from nas_online import bundle
             # Shared lifecycle access: app operations may run; disk backup/shutdown remain exclusive.
             while True:
                 check()
                 try:
-                    lifecycle=lock(shared=True);lifecycle.__enter__();break
+                    lifecycle=lock(shared=True, c=c);lifecycle.__enter__();break
                 except RuntimeError as error:
-                    if '互斥维护' not in str(error):raise
+                    if not isinstance(error,BusyError):raise
                     time.sleep(.25)
             try:
                 with bundle(c) as source:
@@ -674,8 +635,8 @@ def action(c, data):
         if participating and job.get('kind')=='cloud' and job.get('state') in ('running','cancelling'):
             if job['state']=='running':cancel(c,job['id'])
             return {'state':'waiting_for_backup'}
-        from nasctl import lock
-        with lock(shared=True):
+        from nas_operations import lock
+        with lock(shared=True, c=c):
             with account_lock(c):return remove_account(c,data.get('account'),True)
     # Do not wait for the backup while holding the account lock: its safe exit
     # needs that lock too. The browser retries authorization after cancellation.

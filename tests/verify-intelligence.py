@@ -41,12 +41,12 @@ class Tests(unittest.TestCase):
   return lambda **kw:self.updates.append(kw)
  def test_failed_model_validation_preserves_all_configuration(self):
   update=self.switch_fixture()
-  with patch.object(self.client,'ready'),patch('nas_updates.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]),patch.object(self.client,'preflight',side_effect=RuntimeError('bad download')):
+  with patch.object(self.client,'ready'),patch('nas_upgrade_guard.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]),patch.object(self.client,'preflight',side_effect=RuntimeError('bad download')):
    with self.assertRaises(RuntimeError):self.client.switch(self.row,update)
   self.assertEqual(json.loads(self.path.read_text()),self.original);self.assertFalse(self.updates)
  def test_running_search_blocks_model_switch(self):
   update=self.switch_fixture()
-  with patch.object(self.client,'ready'),patch('nas_updates.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':'smartSearch','isPaused':False,'statistics':{'waiting':1}}]),patch.object(self.client,'preflight') as pre:
+  with patch.object(self.client,'ready'),patch('nas_upgrade_guard.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':'smartSearch','isPaused':False,'statistics':{'waiting':1}}]),patch.object(self.client,'preflight') as pre:
    with self.assertRaises(RuntimeError):self.client.switch(self.row,update)
    pre.assert_not_called()
  def test_switch_retains_oauth_face_model_and_queues_only_search(self):
@@ -56,13 +56,13 @@ class Tests(unittest.TestCase):
    if path=='/queues':return [{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]
    if path=='/system-config':return {'machineLearning':{'clip':{'modelName':self.row['model']}}}
    return {}
-  with patch.object(self.client,'ready'),patch('nas_updates.ensure_start'),patch.object(self.client,'preflight'),patch.object(self.client,'admin',side_effect=admin),patch('nasctl.volume'),patch('nasctl.verify_mount'),patch('nasctl.compose') as compose,patch('nasctl.wait_services'):
+  with patch.object(self.client,'ready'),patch('nas_upgrade_guard.ensure_start'),patch.object(self.client,'preflight'),patch.object(self.client,'admin',side_effect=admin),patch('nas_volume.volume'),patch('nas_volume.verify_mount'),patch('nas_commands.compose') as compose,patch('nas_commands.wait_services'):
    self.client.switch(self.row,update)
   changed=json.loads(self.path.read_text());self.assertEqual(changed['oauth'],self.original['oauth']);self.assertEqual(changed['machineLearning']['facialRecognition'],self.original['machineLearning']['facialRecognition'])
   self.assertEqual(calls[-1],('/jobs/smartSearch',({'command':'start','force':True},'PUT')));self.assertEqual(compose.call_args.args[-1],'immich-server');self.assertTrue(self.updates[0]['committing'])
  def test_backing_capacity_budget_precedes_model_download(self):
   update=self.switch_fixture()
-  with patch.object(self.client,'ready'),patch('nas_updates.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]),patch('nas_capacity.specifications',return_value=[{'runtime_capacity':True,'minimum_free':16*1024**3}]),patch('nas_capacity.sample',return_value={'free':18*1024**3}),patch.object(self.client,'preflight') as pre:
+  with patch.object(self.client,'ready'),patch('nas_upgrade_guard.ensure_start'),patch.object(self.client,'admin',return_value=[{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]),patch('nas_capacity.specifications',return_value=[{'runtime_capacity':True,'minimum_free':16*1024**3}]),patch('nas_capacity.sample',return_value={'free':18*1024**3}),patch.object(self.client,'preflight') as pre:
    with self.assertRaisesRegex(RuntimeError,'宿主存储余量不足'):self.client.switch(self.row,update)
    pre.assert_not_called()
   self.assertEqual(json.loads(self.path.read_text()),self.original)
@@ -76,7 +76,7 @@ class Tests(unittest.TestCase):
    if path=='/queues':return [{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]
    if path=='/system-config':return {'machineLearning':{'facialRecognition':{'modelName':'antelopev2'}}}
    return {}
-  with patch.object(self.client,'ready'),patch('nas_updates.ensure_start'),patch.object(self.client,'preflight_face') as pre,patch.object(self.client,'admin',side_effect=admin),patch('nasctl.volume'),patch('nasctl.verify_mount'),patch('nasctl.compose'),patch('nasctl.wait_services'):
+  with patch.object(self.client,'ready'),patch('nas_upgrade_guard.ensure_start'),patch.object(self.client,'preflight_face') as pre,patch.object(self.client,'admin',side_effect=admin),patch('nas_volume.volume'),patch('nas_volume.verify_mount'),patch('nas_commands.compose'),patch('nas_commands.wait_services'):
    self.client.switch(self.row,update);pre.assert_called_once()
   saved=json.loads(self.path.read_text());self.assertEqual(saved['machineLearning']['clip'],self.original['machineLearning']['clip']);self.assertEqual(saved['oauth'],self.original['oauth'])
   self.assertEqual(calls[-1],('/jobs/faceDetection',({'command':'start','force':True},'PUT')))
@@ -87,7 +87,7 @@ class Tests(unittest.TestCase):
    if path=='/queues':return [{'name':n,'isPaused':False,'statistics':{}} for n in ('smartSearch','faceDetection','facialRecognition')]
    return self.original
   rows=[{'service':'immich-server','state':'running','health':'healthy'}]
-  with patch('nasctl.inventory',return_value=rows),patch.object(self.client,'admin',side_effect=admin),patch.object(self.client,'query',return_value={'total':3,'indexed':3,'detected':1}) as query:
+  with patch('nas_commands.inventory',return_value=rows),patch.object(self.client,'admin',side_effect=admin),patch.object(self.client,'query',return_value={'total':3,'indexed':3,'detected':1}) as query:
    result=self.client.status();self.assertEqual(result['detection']['remaining'],2);self.assertIn('2026-01-01',query.call_args.args[0])
  def test_external_cache_budget_uses_destination_not_runtime_backing_volume(self):
   self.client.c['cache_storage']={'machine_learning':{'minimum_free':1024**3}}
@@ -95,7 +95,7 @@ class Tests(unittest.TestCase):
    self.client.capacity(adapter.MODELS[-1]);sample.assert_not_called()
  def test_statistics_failure_returns_unknown_without_fabricated_counts(self):
   self.switch_fixture()
-  with patch('nasctl.inventory',return_value=[]):result=self.client.status()
+  with patch('nas_commands.inventory',return_value=[]):result=self.client.status()
   self.assertEqual(result['state'],'unavailable');self.assertNotIn('search',result)
  def test_prepared_model_rechecks_jobs_before_configuration_change(self):
   update=self.switch_fixture()

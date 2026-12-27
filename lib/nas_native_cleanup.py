@@ -2,7 +2,7 @@
 import hashlib,json,re,subprocess,datetime,fcntl
 from pathlib import Path
 from nas_backup_control import alive,read,save
-from nas_runtime import DOCKER as D
+from nas_runtime import docker
 PURPOSE='native-cloud-backup'
 PURPOSES=(PURPOSE,'cold-capture')
 
@@ -17,7 +17,7 @@ def finalize(c,ident):
   fcntl.flock(lock,fcntl.LOCK_EX);row=read(root/'backup-operation.json',{})
   if row.get('id')==ident and alive(row):return
   if row.get('id')==ident and row.get('state') in ('running','cancelling') and not alive(row):save(root/'backup-operation.json',{**row,'state':'interrupted','finished':now,'error':'备份进程已退出，既有恢复点保留'})
- from nas_cloud import metadata,update_account
+ from nas_cloud_state import metadata,update_account
  for account in metadata(c)['accounts']:
   job=account.get('backup_job') or {};record=account.get('backup') or {}
   if job.get('task')==ident and record.get('state')=='running' and not alive(job):update_account(c,account['id'],backup={**record,'state':'interrupted','finished':now,'error':'备份进程已退出，既有恢复点保留'})
@@ -31,14 +31,14 @@ def cleanup(c,ident=None):
  if ident is not None:task_id(ident)
  ids=[]
  for purpose in PURPOSES:
-  args=D+['ps','-aq','--filter','label=nas.purpose='+purpose,'--filter','label=nas.instance='+instance(c)]
+  args=docker(c)+['ps','-aq','--filter','label=nas.purpose='+purpose,'--filter','label=nas.instance='+instance(c)]
   if ident:args+=['--filter','label=nas.backup.task='+ident]
   ids+=subprocess.check_output(args,text=True,timeout=20).split()
  ids=list(dict.fromkeys(ids))
  if len(ids)>64:raise RuntimeError('Too many native workers; explicit investigation required')
  removed=[];tasks=set()
  if ids:
-  rows=json.loads(subprocess.check_output(D+['inspect',*ids],text=True,timeout=20))
+  rows=json.loads(subprocess.check_output(docker(c)+['inspect',*ids],text=True,timeout=20))
   for row in rows:
    labels=row['Config']['Labels'];name=row['Name'].lstrip('/')
    if labels.get('nas.purpose') not in PURPOSES or labels.get('nas.instance')!=instance(c) or not re.fullmatch('nas-native-[a-f0-9]{32}',name) or labels.get('com.docker.compose.project') or not re.fullmatch('[a-f0-9]{64}',row['Id']):raise RuntimeError('Temporary worker ownership mismatch')
@@ -47,7 +47,7 @@ def cleanup(c,ident=None):
    owner={'pid':labels.get('nas.owner.pid'),'process_start':labels.get('nas.owner.start')}
    if not re.fullmatch('[1-9][0-9]*',str(owner['pid'])) or not re.fullmatch('[0-9]+',str(owner['process_start'])):continue  # Never guess unregistered ownership.
    if alive(owner):continue
-   subprocess.run(D+['rm','-f',row['Id']],check=True,capture_output=True,timeout=30);removed.append(name)
+   subprocess.run(docker(c)+['rm','-f',row['Id']],check=True,capture_output=True,timeout=30);removed.append(name)
    if task and re.fullmatch('[a-f0-9]{32}',task):tasks.add(task)
  if ident:tasks.add(ident)
  else:

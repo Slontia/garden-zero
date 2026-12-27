@@ -76,7 +76,7 @@ try {
     function Screenshot($name) { $shot=Invoke-CDP 'Page.captureScreenshot' @{format='png';captureBeyondViewport=$false}; [IO.File]::WriteAllBytes("$taskDir\$name.png",[Convert]::FromBase64String($shot.data)) }
     Wait-Ready "document.querySelectorAll('#modules .app-row').length===5 && !document.querySelector('#message').textContent"
     Check-Navigation '/apps'
-    if ((Evaluate "!document.querySelector('#app-files [data-storage=data]')&&!/immich|joplin/i.test(document.querySelector('.resource-overview').textContent)&&document.querySelectorAll('#database-storage .resource-help-tooltip').length===2&&!document.querySelector('#database-storage .resource-caption')") -ne $true) { throw 'Read-only file attribution or public resource content mismatch' }
+    if ((Evaluate "!document.querySelector('#app-files')&&!/immich|joplin/i.test(document.querySelector('.resource-overview').textContent)&&document.querySelectorAll('#database-storage .resource-help-tooltip').length===2&&!document.querySelector('#database-storage .resource-caption')") -ne $true) { throw 'Read-only file attribution or public resource content mismatch' }
     $metricPosition = Evaluate "(()=>{let r=document.querySelector('#resource-database .resource-help-trigger').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()"
     Invoke-CDP 'Input.dispatchMouseEvent' @{type='mouseMoved';x=$metricPosition.x;y=$metricPosition.y} | Out-Null
     if ((Evaluate "getComputedStyle(document.querySelector('#resource-database .resource-help-tooltip')).display!=='none'") -ne $true) { throw 'Database filesystem meaning missing on hover' }

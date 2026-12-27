@@ -10,6 +10,7 @@ import nasctl as n
 import nas_recovery as r
 real_enabled = r.enabled
 
+import nas_commands, nas_volume, nas_state, nas_operations, nas_lifecycle
 class Tests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
@@ -20,15 +21,15 @@ class Tests(unittest.TestCase):
         self.specs = {s: {} for s in self.rows}
         self.specs['immich-server']['depends_on'] = {'database': {'condition': 'service_healthy'}, 'cache': {'condition': 'service_healthy'}}
         self.stack = contextlib.ExitStack(); self.addCleanup(self.stack.close)
-        for target, value in [('LOCK_ROOT', self.root / 'locks'), ('audit', None)]:
-            self.stack.enter_context(patch.object(n, target, value) if value is not None else patch.object(n, target))
+        self.stack.enter_context(patch.object(nas_operations,'runtime_dir',return_value=self.root/'locks'))
+        self.stack.enter_context(patch.object(nas_state,'audit'))
         self.stack.enter_context(patch.object(r, 'enabled', return_value=True))
-        self.stack.enter_context(patch.object(n,'volume'))
+        self.stack.enter_context(patch.object(nas_volume,'volume'))
         self.storage = self.stack.enter_context(patch.object(r, 'check_storage', return_value=None))
         self.stack.enter_context(patch.object(r, 'definition', return_value={'services': self.specs}))
-        self.stack.enter_context(patch.object(n, 'desired_state', side_effect=lambda c: {'modules': self.selected}))
-        self.stack.enter_context(patch.object(n, 'inventory', side_effect=lambda c: list(self.rows.values())))
-        self.compose = self.stack.enter_context(patch.object(n, 'compose', side_effect=self.recovered))
+        self.stack.enter_context(patch.object(nas_state,'desired_state', side_effect=lambda c: {'modules': self.selected}))
+        self.stack.enter_context(patch.object(nas_commands,'inventory', side_effect=lambda c: list(self.rows.values())))
+        self.compose = self.stack.enter_context(patch.object(nas_commands,'compose', side_effect=self.recovered))
     def recovered(self, c, *args):
         self.rows[args[-1]].update(state='running', health='healthy')
     def down(self, name): self.rows[name].update(state='exited', health='unhealthy', exit_code=1)
@@ -71,7 +72,7 @@ class Tests(unittest.TestCase):
         r.tick(self.c, 100); self.assertEqual(self.compose.call_args.args[-1], 'meta')
     def test_management_does_not_mount_a_wrong_data_volume(self):
         self.down('meta'); self.storage.side_effect=RuntimeError('storage blocked')
-        with patch.object(n,'volume',side_effect=RuntimeError('wrong volume')):
+        with patch.object(nas_volume,'volume',side_effect=RuntimeError('wrong volume')):
             r.tick(self.c,100)
         self.compose.assert_not_called()
     def test_io_fault_quarantines_before_recovery(self):
@@ -116,7 +117,7 @@ class Tests(unittest.TestCase):
             r.journal(self.c, {'validated_at': 1})
             self.assertIn('--after-cursor', run.call_args.args[0])
     def test_quarantine_uses_graceful_database_stop(self):
-        with patch.object(n, 'stop') as stop, patch.object(r.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+        with patch.object(nas_lifecycle,'stop') as stop, patch.object(r.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
             r.quarantine(self.c, 'test I/O error')
         self.assertTrue((self.root / 'state/deployment-blocked').exists())
         self.assertTrue(all(call.kwargs['remember_selection'] is False for call in stop.call_args_list))
@@ -124,7 +125,7 @@ class Tests(unittest.TestCase):
         self.assertIn('pg_ctl', args); self.assertNotIn('kill', args); self.assertNotIn('umount', args)
 
     def test_recovery_loop_survives_unwritable_error_log(self):
-        with patch.object(r,'tick',side_effect=RuntimeError('Docker offline')),patch.object(n,'audit',side_effect=OSError('log full')):
+        with patch.object(r,'tick',side_effect=RuntimeError('Docker offline')),patch.object(nas_state,'audit',side_effect=OSError('log full')):
             self.assertEqual(r.reconcile(self.c),5)
 
     def test_events_are_scoped_and_ignore_temporary_jobs(self):
@@ -144,7 +145,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.retry_delay({'services':{'git':{'state':'cooldown','next_retry':200}}},90),110)
 
     def test_busy_lifecycle_does_not_drop_the_exit_event(self):
-        with patch.object(r,'tick',side_effect=RuntimeError('互斥维护')):
+        with patch.object(r,'tick',side_effect=__import__('nas_locks').BusyError('fixture busy')):
             self.assertEqual(r.reconcile(self.c),5)
 
     def test_incomplete_upgrade_blocks_only_its_service_recovery(self):

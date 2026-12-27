@@ -1,0 +1,10 @@
+# Copy with a matching .service basename; replace loopback with verified private IPs.
+[Unit]
+Description=Independent private TCP ingress socket
+[Socket]
+ListenStream=127.0.0.1:445
+ListenStream=[::1]:445
+BindIPv6Only=ipv6-only
+FreeBind=yes
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,12 @@
+<section class="card smb-access" aria-labelledby="smb-heading">
+ <div class="feature-row">
+  <strong id="smb-heading" title="通过文件管理器只读访问 NAS 文件">SMB 网络共享</strong>
+  <div id="smb-address" class="smb-address" hidden>
+   <a id="smb-url" title="在文件管理器中打开，只读访问"></a>
+   <button id="smb-copy" type="button" class="icon-button secondary" disabled aria-label="复制 SMB 连接地址" title="复制地址"><svg class="copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg><svg class="copied-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>
+   <span id="smb-copy-note" class="visually-hidden" role="status"></span>
+  </div>
+  <div class="feature-controls"><span id="smb-state" role="status">正在读取状态</span><span id="smb-loading" class="operation-spinner" aria-hidden="true"></span><label class="smb-toggle-label"><input id="smb-toggle" type="checkbox" role="switch" aria-labelledby="smb-heading" disabled></label></div>
+ </div>
+ <p id="smb-error" class="app-action-error" role="alert" hidden></p>
+</section>

@@ -4,11 +4,14 @@ import sys
 sys.dont_write_bytecode=True
 import argparse,json,os,time,datetime
 from pathlib import Path
-from nasctl import cfg,lock,audit
+from nas_configuration import cfg
+from nas_operations import lock
+from nas_state import audit
+from nas_locks import BusyError
 from nas_backup_control import operation,check,save,failed_record
 from nas_native_jobs import handoff
 from nas_native import Manager,enabled
-from nas_cloud import metadata,update_account,process_alive
+from nas_cloud_state import metadata,update_account,process_alive
 
 
 def main():
@@ -42,8 +45,8 @@ def run_job(c,spec,row,*,specfile,manager_factory=Manager):
    save(statuspath,record)
    while True:
     check()
-    try:lifecycle=lock(shared=True);lifecycle.__enter__();break
-    except RuntimeError:time.sleep(.25)
+    try:lifecycle=lock(shared=True, c=c);lifecycle.__enter__();break
+    except BusyError:time.sleep(.25)
    try:
     manager=manager_factory(c)
     for ident in spec['accounts']:

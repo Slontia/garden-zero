@@ -1,8 +1,9 @@
 """Explicit application upgrades, immutable plans and per-instance image overrides."""
-import contextlib, datetime, fcntl, hashlib, json, os, re, shutil, subprocess, threading, urllib.request, uuid
+import contextlib, datetime, errno, fcntl, hashlib, json, logging, os, re, shutil, socket, ssl, subprocess, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 from nas_mirror import atomic
 from nas_runtime import docker
+from nas_upgrade_backup import assess as assess_backup
 
 ACTIVE = ('checking', 'applying')
 
@@ -12,7 +13,7 @@ def read(path, default=None):
     return json.loads(path.read_text()) if path.exists() else default
 
 def capability(app):
-    from nas_apps import APPS
+    from nas_registry import APPS
     if not isinstance(app, str) or app not in APPS or not APPS[app].get('upgrade'):
         raise RuntimeError('此应用不支持自动升级')
     return APPS[app]['upgrade']
@@ -47,7 +48,7 @@ def version(value):
 
 def overrides(c):
     result=read(Path(c['host'])/'config/image-overrides.json',{})
-    from nas_apps import APPS
+    from nas_registry import APPS
     allowed={key:item['repository'] for app in APPS.values() for key,item in app.get('upgrade',{}).get('images',{}).items()}
     if not isinstance(result,dict): raise RuntimeError('Invalid image overrides')
     for key,row in result.items():
@@ -71,17 +72,74 @@ def current(c,app):
 
 def fingerprint(rows):return hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
 
-def fetch(url):
+class VersionLookupError(RuntimeError):
+    def __init__(self,message,diagnostic):
+        super().__init__(message)
+        self.diagnostic=diagnostic
+
+
+def lookup_proxies(c):
+    # A systemd worker need not inherit the interactive shell's environment.
+    # Saved per-instance choices take precedence, including an explicit empty value.
+    proxies=urllib.request.getproxies()
+    path=Path(c['host'])/'config/compose.env'
+    if path.is_symlink():raise RuntimeError('Linked proxy configuration refused')
+    if path.exists():
+        for line in path.read_text().splitlines():
+            key,separator,value=line.partition('=')
+            if separator and key in ('NAS_HTTP_PROXY','NAS_HTTPS_PROXY'):
+                scheme=key[4:-6].lower()
+                if value:proxies[scheme]=value
+                else:proxies.pop(scheme,None)
+    return proxies
+
+
+def lookup_error(url,error,proxied):
+    reason=getattr(error,'reason',error)
+    info={'host':urllib.parse.urlsplit(url).hostname,'exception':type(error).__name__,
+          'reason_type':type(reason).__name__,'via_proxy':proxied}
+    code=getattr(reason,'errno',None)
+    if isinstance(code,int):info['errno']=code
+    if isinstance(error,urllib.error.HTTPError):
+        info.update(category='http',http_status=error.code)
+        message='上游返回 HTTP '+str(error.code)+'，请检查访问限制或代理配置'
+    elif isinstance(reason,ssl.SSLCertVerificationError):
+        info['category']='certificate';message='证书校验失败，请检查系统时间和证书链'
+    elif isinstance(reason,ssl.SSLError):
+        info['category']='tls';message='TLS 连接失败，请检查网络或代理配置'
+    elif isinstance(reason,socket.gaierror):
+        info['category']='dns';message='域名解析失败，请检查宿主 DNS 或代理配置'
+    elif isinstance(reason,TimeoutError) or code==errno.ETIMEDOUT:
+        info['category']='timeout';message='连接超时，请检查宿主网络或实例代理配置'
+    elif code in (errno.ENETUNREACH,errno.EHOSTUNREACH):
+        info['category']='unreachable';message='网络不可达，请检查宿主网络或实例代理配置'
+    elif code==errno.ECONNREFUSED:
+        info['category']='refused';message='连接被拒绝，请检查代理或上游服务'
+    else:
+        info['category']='network';message='网络请求失败，请检查宿主网络或实例代理配置'
+    # Never serialize exception text, URLs with queries, or proxy credentials.
+    return VersionLookupError('无法获取版本信息：'+message,info)
+
+
+def fetch(c,url):
+    proxies=lookup_proxies(c)
     req=urllib.request.Request(url,headers={'User-Agent':'Garden-Zero-Updater','Accept':'application/json'})
-    with urllib.request.urlopen(req,timeout=25) as response:
-        payload=response.read(2*1024*1024+1)
-        if len(payload)>2*1024*1024:raise RuntimeError('Version response too large')
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    try:
+        with opener.open(req,timeout=25) as response:
+            payload=response.read(2*1024*1024+1)
+            if len(payload)>2*1024*1024:raise RuntimeError('Version response too large')
+    except (urllib.error.URLError,OSError) as error:
+        endpoint=urllib.parse.urlsplit(url)
+        failure=lookup_error(url,error,bool(proxies.get(endpoint.scheme)) and not urllib.request.proxy_bypass(endpoint.hostname))
+        if isinstance(error,urllib.error.HTTPError):error.close()
+        raise failure from None
     return json.loads(payload)
 
-def candidate(spec,target):
+def candidate(c,spec,target):
     if target:version(target);return target
     discovery=spec['discovery']
-    rows=fetch(discovery['url'])
+    rows=fetch(c,discovery['url'])
     if discovery['adapter']=='github-release':
         if rows.get('draft') or rows.get('prerelease'):raise RuntimeError('上游未提供稳定版本')
         value=rows['tag_name'];version(value);return value
@@ -94,14 +152,14 @@ def candidate(spec,target):
 def command(c,args,timeout=900):
     result=subprocess.run(docker(c)+args,capture_output=True,text=True,timeout=timeout)
     if result.returncode:
-        from nas_apps import clean_log
+        from nas_log_redaction import clean_log
         detail=clean_log(result.stderr or result.stdout)
         detail=re.sub(r'https?://[^\s\"<>]+','[URL 已隐藏]',detail)
         raise RuntimeError('Docker 操作失败：'+detail[-1800:])
     return result.stdout
 
 def prepare(c,app,target):
-    spec=capability(app);before=current(c,app);target=candidate(spec,target);number=version(target)
+    spec=capability(app);before=current(c,app);target=candidate(c,spec,target);number=version(target)
     old=[version(row['source'].rsplit(':',1)[-1]) for row in before.values()]
     if any(number[0]!=item[0] for item in old):raise RuntimeError('跨主版本升级需要单独迁移评估，本入口不自动执行')
     if any(number<=item for item in old):raise RuntimeError('目标版本必须高于当前版本；不支持降级或重复升级')
@@ -120,20 +178,9 @@ def prepare(c,app,target):
         images[key]={'source':ref,'image':refs[0],'id':refs[0].split('@')[1],'architecture':info['Architecture']}
     return {'target':'.'.join(map(str,number)),'before':before,'fingerprint':fingerprint(before),'images':images,'release_url':spec['release_url']}
 
-def blocked_services(c):
-    from nas_apps import APPS
-    result=set()
-    for app,definition in APPS.items():
-        if not definition.get('upgrade'):continue
-        row=read(Path(c['host'])/'state/app-updates'/(app+'.json'),{})
-        if row.get('committing') and row.get('state')!='succeeded':
-            result.update(item['service'] for item in definition['upgrade']['images'].values())
-    return result
+from nas_upgrade_guard import blocked_services
 
-def ensure_start(c,services):
-    from nas_cache import verify_services
-    verify_services(c,services)
-    if set(services)&blocked_services(c):raise RuntimeError('应用升级未完成，已阻止自动重试；请查看应用升级记录并由维护者恢复')
+from nas_upgrade_guard import ensure_start
 
 def replace_text(path,text):
     if path.is_symlink():raise RuntimeError('Linked deployment file refused')
@@ -147,10 +194,14 @@ def replace_text(path,text):
     finally:temp.unlink(missing_ok=True)
 
 def apply(c,app,row):
-    from nasctl import lock,volume,verify_mount,inventory,wait_services
+    from nas_operations import lock
+    from nas_volume import volume,verify_mount
+    from nas_commands import inventory,wait_services
     from nas_runtime import verify_daemon
     spec=capability(app);plan=row['plan'];root=Path(c['host'])
-    with lock():
+    row['phase']='等待备份安全结束及维护锁';save(c,app,row)
+    from nas_maintenance import maintenance
+    with maintenance(c,lambda **options:lock(c=c,**options)):
         if blocked_services(c):raise RuntimeError('另有未完成的应用升级，请先处理')
         if (root/'state/deployment-blocked').exists():raise RuntimeError('存储保护开启，不能升级')
         verify_daemon(c);volume(c);verify_mount(c)
@@ -166,6 +217,12 @@ def apply(c,app,row):
         paths=[root/'config'/name for name in ('compose.env','versions.json','image-overrides.json')]
         if any(p.is_symlink() for p in paths):raise RuntimeError('Linked deployment configuration refused')
         originals={p.name:p.read_text() if p.exists() else None for p in paths}
+        if not row.pop('_backup_override',False):
+            row['phase']='检查云端备份';save(c,app,row)
+            coverage=assess_backup(c);row['backup']=coverage
+            if coverage['state']!='verified':
+                row.update(state='awaiting_backup_confirmation',phase='等待确认未完整备份的升级风险',backup_confirmation=uuid.uuid4().hex,backup_confirmation_expires=time.time()+600)
+                save(c,app,row);return row
         # Durable intent before any file changes: partial commits remain blocked after a crash.
         row.update(committing=True,phase='切换版本',originals=originals,running=running);save(c,app,row)
         versions=read(paths[1]);versions.update(plan['images'])
@@ -188,7 +245,7 @@ def apply(c,app,row):
     return row
 
 def public(row):
-    value={k:v for k,v in row.items() if k in ('id','app','state','phase','error','started','finished','committing')}
+    value={k:v for k,v in row.items() if k in ('id','app','state','phase','error','started','finished','committing','latest','current','backup','backup_confirmation')}
     if row.get('plan'):
         p=row['plan'];value['plan']={'target':p['target'],'current':list(dict.fromkeys(x['source'].rsplit(':',1)[-1] for x in p['before'].values())),'release_url':p['release_url'],'images':{k:v['image'] for k,v in p['images'].items()}}
     return value
@@ -196,12 +253,23 @@ def public(row):
 def work(c,app,row,operation,target):
     try:
         if operation=='check':
-            row.update(plan=prepare(c,app,target),state='ready',phase='已准备目标镜像，等待确认',finished=now());save(c,app,row)
+            before=current(c,app);target=candidate(c,capability(app),target)
+            number=version(target)
+            row.update(latest='.'.join(map(str,number)),current=list(dict.fromkeys(x['source'].rsplit(':',1)[-1] for x in before.values())))
+            save(c,app,row)
+            if all(version(value)==number for value in row['current']):
+                row.update(state='current',phase='已是最新版本',finished=now())
+            else:
+                row.update(plan=prepare(c,app,target),state='ready',phase='',finished=now())
+            save(c,app,row)
         else:apply(c,app,row)
     except Exception as error:
         # No automatic rollback: the new application may have migrated its database.
         message=str(error) if isinstance(error,RuntimeError) else '升级任务失败（'+type(error).__name__+'），请检查后台日志'
-        row.update(state='failed',error=message,finished=now());save(c,app,row)
+        row.update(state='failed',error=message,finished=now())
+        row['diagnostic']=getattr(error,'diagnostic',{'exception':type(error).__name__})
+        logging.getLogger(__name__).error('Upgrade task failed: %s',json.dumps({'app':app,'task':row.get('id'),'operation':operation,**row['diagnostic']},ensure_ascii=False))
+        save(c,app,row)
 
 def action(c,data,background=True):
     app=data.get('app');spec=capability(app);op=data.get('operation')
@@ -213,9 +281,16 @@ def action(c,data,background=True):
         if old.get('committing'):raise RuntimeError('上次升级未完成，需要维护者处理，不允许覆盖记录')
         if (Path(c['host'])/'state/deployment-blocked').exists():raise RuntimeError('存储保护开启，不能准备或执行升级')
         if op=='apply':
-            if data.get('confirmed') is not True or data.get('backup_confirmed') is not True:raise RuntimeError('请先确认已查看发布说明，并保存可恢复的升级前备份')
-            if old.get('id')!=data.get('plan_id') or old.get('state')!='ready':raise RuntimeError('升级计划已失效，请重新检查')
+            if old.get('id')!=data.get('plan_id') or old.get('state') not in ('ready','awaiting_backup_confirmation'):raise RuntimeError('升级计划已失效，请重新检查')
             row=old
+            token=data.get('backup_confirmation')
+            if token is not None:
+                if (old.get('state')!='awaiting_backup_confirmation' or not isinstance(token,str)
+                    or token!=old.get('backup_confirmation') or time.time()>old.get('backup_confirmation_expires',0)):
+                    raise RuntimeError('备份风险确认已失效，请重新检查后确认')
+                row['_backup_override']=True
+                row['backup_risk_accepted_at']=now()
+            row.pop('backup_confirmation',None);row.pop('backup_confirmation_expires',None)
         else:
             if data.get('version'):version(data['version'])
             row={'id':uuid.uuid4().hex,'app':app}

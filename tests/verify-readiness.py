@@ -87,20 +87,20 @@ class Tests(unittest.TestCase):
   with self.assertRaisesRegex(RuntimeError,'storage'):self.probe()
 class StartupWiring(unittest.TestCase):
  def test_probe_precedes_success_audit(self):
-  import nasctl,nas_access,nas_ready,nas_recovery
+  import nasctl,nas_access,nas_ready,nas_recovery_state,nas_lifecycle
   from unittest.mock import patch
   events=[]
   with tempfile.TemporaryDirectory() as work:
-   c={'host':work,'project':'fixture','ml_enabled':False}
-   with patch.object(nas_recovery,'manual_started',side_effect=lambda *a:events.append('recovery')),patch.object(nasctl,'remember'),patch.object(nasctl,'run'),patch.object(nasctl,'output',return_value='{}'),patch.object(nas_access,'validate_compose'),patch.object(nasctl,'compose',side_effect=lambda *a:events.append('compose')),patch.object(nasctl,'wait_services',side_effect=lambda *a:events.append('containers')),patch.object(nas_ready,'wait_meta_ready',side_effect=lambda *a:events.append('management')),patch.object(nasctl,'audit',side_effect=lambda *a:events.append('success')):
+   c={'host':work,'project':'fixture','autostart':['meta'],'ml_enabled':False}
+   with patch.object(nas_recovery_state,'manual_started',side_effect=lambda *a:events.append('recovery')),patch.object(nas_lifecycle,'remember'),patch.object(nas_lifecycle,'run'),patch.object(nas_lifecycle,'output',return_value='{}'),patch.object(nas_access,'validate_compose'),patch.object(nas_lifecycle,'compose',side_effect=lambda *a:events.append('compose')),patch.object(nas_lifecycle,'wait_services',side_effect=lambda *a:events.append('containers')),patch.object(nas_ready,'wait_meta_ready',side_effect=lambda *a:events.append('management')),patch.object(nas_lifecycle,'audit',side_effect=lambda *a:events.append('success')):
     nasctl.start(c,'meta')
   self.assertLess(events.index('containers'),events.index('management'));self.assertLess(events.index('management'),events.index('recovery'));self.assertLess(events.index('recovery'),events.index('success'))
  def test_probe_failure_prevents_success_audit(self):
-  import nasctl,nas_access,nas_ready,nas_recovery
+  import nasctl,nas_access,nas_ready,nas_recovery_state,nas_lifecycle
   from unittest.mock import patch
   with tempfile.TemporaryDirectory() as work:
-   c={'host':work,'project':'fixture','ml_enabled':False}
-   with patch.object(nas_recovery,'manual_started',side_effect=lambda *a:events.append('recovery')),patch.object(nasctl,'remember'),patch.object(nasctl,'run'),patch.object(nasctl,'output',return_value='{}'),patch.object(nas_access,'validate_compose'),patch.object(nasctl,'compose'),patch.object(nasctl,'wait_services'),patch.object(nas_ready,'wait_meta_ready',side_effect=RuntimeError('not ready')),patch.object(nasctl,'audit') as audit:
+   c={'host':work,'project':'fixture','autostart':['meta'],'ml_enabled':False}
+   with patch.object(nas_recovery_state,'manual_started'),patch.object(nas_lifecycle,'remember'),patch.object(nas_lifecycle,'run'),patch.object(nas_lifecycle,'output',return_value='{}'),patch.object(nas_access,'validate_compose'),patch.object(nas_lifecycle,'compose'),patch.object(nas_lifecycle,'wait_services'),patch.object(nas_ready,'wait_meta_ready',side_effect=RuntimeError('not ready')),patch.object(nas_lifecycle,'audit') as audit:
     with self.assertRaisesRegex(RuntimeError,'not ready'):nasctl.start(c,'meta')
     audit.assert_not_called()
 

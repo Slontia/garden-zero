@@ -3,12 +3,14 @@ import sys
 sys.dont_write_bytecode = True
 import datetime, json, queue, re, shutil, subprocess, threading, time
 from pathlib import Path
+from nas_locks import BusyError
 from nas_mirror import atomic
 
 WINDOW = 1800
 BACKOFF = (30, 120, 600)
 STABLE = 900
-SAFE_SERVICES = {'meta'}
+from nas_registry import MODULES,MODULE_POLICY,service_policy,available
+SAFE_SERVICES = {service for module,spec in MODULE_POLICY.items() if spec.get('controller') for service in MODULES[module]}
 _DEFINITION = None
 
 
@@ -16,18 +18,10 @@ def read(path, default):
     return json.loads(path.read_text()) if path.is_file() else default
 
 
-def manual_started(c, services):
-    state = Path(c['host']) / 'state'
-    atomic(state / 'recovery-control.json', {'enabled': True})
-    path = state / 'container-recovery.json'
-    value = read(path, {'services': {}})
-    for service in services:
-        value['services'].pop(service, None)
-    atomic(path, value)
+from nas_recovery_state import manual_started
 
 
-def pause(c):
-    atomic(Path(c['host']) / 'state/recovery-control.json', {'enabled': False})
+from nas_recovery_state import pause
 
 
 def enabled(c):
@@ -39,11 +33,7 @@ def enabled(c):
     return bool(control and control.get('enabled')) or result.stdout.strip()=='active'
 
 
-def record_storage_validation(c, validated_at=None):
-    atomic(Path(c['host']) / 'state/storage-validation.json', {
-        'image': str(Path(c['image']).resolve()), 'image_uuid': c['image_uuid'],
-        'validated_at': time.time() if validated_at is None else validated_at, 'method': 'offline_readonly_fsck',
-    })
+from nas_recovery_state import record_storage_validation
 
 
 def journal(c, baseline):
@@ -73,7 +63,7 @@ def storage_fault(messages, device):
 
 
 def check_storage(c):
-    from nasctl import mounted, verify_mount, volume
+    from nas_volume import mounted,verify_mount,volume
     host = Path(c['host'])
     if (host / 'state/deployment-blocked').exists():
         raise RuntimeError('存储保护已开启，暂停业务容器自动恢复')
@@ -102,23 +92,27 @@ def check_storage(c):
 
 def definition(c):
     global _DEFINITION
-    from nasctl import DOCKER
+    from nas_runtime import docker
     from nas_access import validate_compose
     paths = [Path(c['host']) / 'config/nas.yml', Path(c['host']) / 'config/compose.env']
     key = tuple((str(p), p.stat().st_mtime_ns) for p in paths)
     if _DEFINITION is None or _DEFINITION[0] != key:
-        value = json.loads(subprocess.check_output(DOCKER + ['compose', '--project-name', c['project'], '--env-file', str(paths[1]), '-f', str(paths[0]), '--profile', '*', 'config', '--format', 'json'], text=True, timeout=20))
+        value = json.loads(subprocess.check_output(docker(c) + ['compose', '--project-name', c['project'], '--env-file', str(paths[1]), '-f', str(paths[0]), '--profile', '*', 'config', '--format', 'json'], text=True, timeout=20))
         validate_compose(c, value)
         _DEFINITION = (key, value)
     return _DEFINITION[1]
 
 
 def quarantine(c, reason):
-    from nasctl import stop, audit, inventory, DOCKER, BUSINESS
+    from nas_lifecycle import stop
+    from nas_state import audit
+    from nas_commands import inventory
+    from nas_runtime import docker
+    from nas_registry import BUSINESS
     marker = Path(c['host']) / 'state/deployment-blocked'
     marker.write_text('Automatic storage protection: ' + reason + '\n')
     audit(c, 'recovery-storage-block', reason)
-    for module in BUSINESS + ['identity']:
+    for module in BUSINESS + [m for m,spec in MODULE_POLICY.items() if spec.get('database') and m not in BUSINESS]:
         try:
             stop(c, module, remember_selection=False)
         except Exception:
@@ -126,14 +120,15 @@ def quarantine(c, reason):
     database = next((r for r in inventory(c) if r['service'] == 'database'), None)
     if database and database['state'] == 'running':
         # A failed graceful shutdown leaves the image mounted for inspection; never force-kill/unmount.
-        result = subprocess.run(DOCKER + ['exec', '--user', 'postgres', database['name'], 'pg_ctl', '-D', '/var/lib/postgresql/data', 'stop', '-m', 'fast', '-t', '60'], capture_output=True, text=True, timeout=70)
+        result = subprocess.run(docker(c) + ['exec', '--user', 'postgres', database['name'], 'pg_ctl', 'stop', '-m', 'fast', '-t', '60'], capture_output=True, text=True, timeout=70)
         audit(c, 'recovery-database-stop', {'clean': result.returncode == 0})
 
 
 def dependencies_ready(service, spec, rows):
     dependencies = dict(spec.get('depends_on') or {})
-    if service == 'immich-machine-learning':
-        dependencies['immich-server'] = {'condition': 'service_healthy'}
+    from nas_registry import MODULES
+    parent=service_policy(service).get('parent')
+    for required in MODULES.get(parent,[]):dependencies[required]={'condition':'service_healthy'}
     for name, rule in dependencies.items():
         row = rows.get(name, {})
         if row.get('state') != 'running':
@@ -144,11 +139,15 @@ def dependencies_ready(service, spec, rows):
 
 
 def tick(c, now=None):
-    from nasctl import lock, desired_state, MODULES, inventory, compose, audit, volume
+    from nas_operations import lock
+    from nas_state import desired_state,audit
+    from nas_registry import MODULES
+    from nas_commands import inventory,compose
+    from nas_volume import volume
     now = time.time() if now is None else now
     if not enabled(c):
         return {'state': 'paused'}
-    with lock():
+    with lock(c=c):
         statepath = Path(c['host']) / 'state/container-recovery.json'
         state = read(statepath, {'services': {}})
         before = json.dumps(state, sort_keys=True)
@@ -166,12 +165,11 @@ def tick(c, now=None):
             storage_ready = False
         rows = {r['service']: r for r in inventory(c)}
         selected = desired_state(c)['modules']
-        expected = set(s for module in selected if module != 'ml' or c.get('ml_enabled') for s in MODULES[module])
+        expected = set(s for module in selected if available(c,module) for s in MODULES[module])
         state['services'] = {name: record for name, record in state['services'].items() if name in expected}
         specs = definition(c)['services']
-        priority = ['meta', 'database', 'cache', 'authentik-server', 'authentik-worker']
-        ordered = priority + sorted(expected - set(priority))
-        from nas_updates import blocked_services
+        ordered=sorted(expected,key=lambda service:(-service_policy(service).get('shutdown_order',10),service))
+        from nas_upgrade_guard import blocked_services
         upgrade_blocked = blocked_services(c)
         for service in ordered:
             if service in upgrade_blocked:
@@ -193,13 +191,13 @@ def tick(c, now=None):
             if not storage_ready and service not in SAFE_SERVICES:
                 record['state'] = 'storage_blocked'
                 continue
-            if service == 'meta' and not storage_ready:
+            if service_policy(service).get('controller') and not storage_ready:
                 try:volume(c)
                 except Exception:
                     record['state']='storage_blocked';continue
-            if service == 'immich-machine-learning':
+            if service_policy(service).get('minimum_memory'):
                 total = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
-                if total < 5 * 1024 ** 3:
+                if total < service_policy(service)['minimum_memory']:
                     record['state'] = 'memory_blocked'; continue
             if service not in specs or not dependencies_ready(service, specs[service], rows):
                 record['state'] = 'waiting_dependencies'; continue
@@ -235,10 +233,10 @@ def tick(c, now=None):
 
 
 def event_command(c, since=None):
-    from nasctl import DOCKER
+    from nas_runtime import docker
     # Replay from connection setup to close the subscribe/snapshot race. On reconnect
     # a full reconciliation also covers events no longer retained by the daemon.
-    return DOCKER + ['events', '--format', '{{json .}}', '--since', str(int(time.time()) - 1 if since is None else since),
+    return docker(c) + ['events', '--format', '{{json .}}', '--since', str(int(time.time()) - 1 if since is None else since),
                      '--filter', 'type=container', '--filter', 'label=com.docker.compose.project=' + c['project']]
 
 
@@ -284,20 +282,20 @@ def retry_delay(state, now=None):
 
 
 def reconcile(c):
-    from nasctl import audit
+    from nas_state import audit
     try:
         return retry_delay(tick(c))
     except Exception as error:
         message = str(error)
         # Do not lose exit events received during a backup or another lifecycle action.
-        if '互斥维护' not in message:
+        if not isinstance(error,BusyError):
             try: audit(c, 'container-recovery-error', message)
             except Exception: pass
         return 5
 
 
 def serve():
-    from nasctl import cfg
+    from nas_configuration import cfg
     c = cfg()
     events = queue.Queue(maxsize=1)
     stopped = threading.Event()

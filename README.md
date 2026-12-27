@@ -31,10 +31,11 @@
 | --- | --- |
 | Immich 相册 | 照片与视频管理；智能检索可单独关闭 |
 | 共享同步盘 | Syncthing 完整副本同步、设备连接、冲突和版本查看 |
-| 网络共享 | SMB 只读挂载；网页浏览已集成在管理台文件页面 |
 | Joplin 笔记 | 手机与电脑离线写作，标签、图片及附件同步 |
 | Git SSH | 私人 Git 仓库访问 |
 | 基础服务 | 管理台、认证与共享数据库；网络接入独立维护 |
+
+文件页内置网页浏览与下载，并提供 SMB 只读网络共享的开关、连接地址和复制功能；SMB 不作为独立应用展示。
 
 应用通过 Docker Compose 部署。PostgreSQL 作为共享基础服务，应用使用独立账户和数据库；缓存等专属依赖由对应应用管理，具体镜像定义见 [版本锁](templates/versions.lock.json)和 [Compose](compose/nas.yml)。
 
@@ -123,12 +124,11 @@ Git 仓库只维护源码；实际配置、密钥、测试产物和运行状态�
 
 ```bash
 python3 -B tools/dev/check-staged.py  # 检查暂存文件中的路径及敏感信息
-python3 -B tests/verify-app-model.py
-python3 -B tests/verify-app-capabilities.py
-python3 -B tests/verify-resources.py
+python3 -B tools/dev/check-python.py  # Python 语法与未定义名称检查
+python3 -B tools/dev/test.py  # 只运行已审查的隔离测试清单
 ```
 
-部分验收脚本会启停服务、上传测试内容或创建测试镜像，运行前请阅读脚本；不要把整个 `tests` 目录当成无副作用的测试集批量执行。[贡献指南](CONTRIBUTING.md)说明提交边界。
+部分验收脚本会启停服务、上传测试内容或创建测试镜像，运行前请阅读脚本；不要把整个 `tests` 目录当成无副作用的测试集批量执行。[贡献指南](CONTRIBUTING.md)说明提交边界；隔离测试、浏览器 E2E 与 CI 见[测试分层](docs/TESTING.md)。
 
 ## 文档
 

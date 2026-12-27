@@ -16,7 +16,7 @@ def endpoints(c):
  value=settings(c)
  if value['provider']=='external':
   origins=value.get('origins',{})
-  from nas_apps import APPS
+  from nas_registry import APPS
   required={app['public_origin_key'] for app in APPS.values() if app.get('public_origin_key')}
   if set(origins)!=required:raise RuntimeError('External ingress origins must match registered public services: '+', '.join(sorted(required)))
   result={key:validate_origin(url) for key,url in origins.items()};result.update(name=urllib.parse.urlsplit(result['meta']).hostname,files=result['meta']+'/files',state='configured_not_client_verified',provider='external')

@@ -85,7 +85,8 @@ def hdd(c,operation,purge_history=False):
 
 def cloud(c,operation,identifiers=None,automatic=False):
  if c.get('cloud_bridge_prepared'):
-  from nas_cloud import metadata,backup
+  from nas_cloud_state import metadata
+  from nas_cloud import backup
   if metadata(c)['accounts']:
    if operation!='backup':raise RuntimeError('Managed cloud accounts are verified through the backup page')
    base=Path(c['backup_root']);roots=[base]+([base/'cloud'] if (base/'cloud').is_dir() else [])
@@ -112,7 +113,7 @@ def cloud(c,operation,identifiers=None,automatic=False):
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('target',choices=['cloud','hdd']);parser.add_argument('operation',choices=['init','backup','check','snapshots']);parser.add_argument('--purge-history',action='store_true');parser.add_argument('--account',action='append');parser.add_argument('--automatic',action='store_true');args=parser.parse_args()
  if args.purge_history and (args.target!='hdd' or args.operation!='backup'):raise RuntimeError('--purge-history is only valid for an HDD backup')
- from nasctl import cfg
+ from nas_configuration import cfg
  c=cfg();state=Path(c['host'])/'state'/(args.target+'-backup.json')
  previous=json.loads(state.read_text()) if state.exists() else {};record={'state':'running','operation':args.operation,'started':datetime.datetime.now(datetime.timezone.utc).isoformat(),'last_success':previous.get('last_success')}
  atomic(state,record)

@@ -94,7 +94,9 @@ def check(c):
 
 
 def _check(c):
-    from nasctl import DOCKER, output, volume, verify_mount
+    from nas_runtime import docker
+    from nas_commands import output
+    from nas_volume import volume,verify_mount
     from nas_namespace import verify
     verify(c)
     volume(c); verify_mount(c)
@@ -103,7 +105,7 @@ def _check(c):
     from nas_namespace import DaemonUnavailable
     import subprocess
     try:
-        rows = json.loads(output(DOCKER + ['inspect', c['project'] + '-database-1']))
+        rows = json.loads(output(docker(c) + ['inspect', c['project'] + '-database-1']))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise DaemonUnavailable('Database container inspection is unavailable') from error
     row = rows[0]

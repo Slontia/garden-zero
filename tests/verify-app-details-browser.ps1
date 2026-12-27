@@ -70,7 +70,7 @@ try {
     foreach($width in @(1440,390)){
         Invoke-CDP 'Emulation.setDeviceMetricsOverride' @{width=$width;height=1000;deviceScaleFactor=1;mobile=($width -eq 390)}|Out-Null
         if ((Evaluate "(()=>{for(const card of document.querySelectorAll('.app-row'))card.open=true;return document.documentElement.scrollWidth<=innerWidth+1})()") -ne $true){throw 'Expanded applications overflow on mobile/desktop'}
-        foreach($app in @('immich','shared','joplin','git','files')){
+        foreach($app in @('immich','shared','joplin','git')){
             Evaluate "document.querySelector('#app-$app').scrollIntoView({block:'start',behavior:'instant'})"|Out-Null
             $shot=Invoke-CDP 'Page.captureScreenshot' @{format='png'}
             [IO.File]::WriteAllBytes((Join-Path $taskDir ("app-$app-$width.png")),[Convert]::FromBase64String($shot.data))

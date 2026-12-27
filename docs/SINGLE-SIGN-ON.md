@@ -49,6 +49,8 @@ sudo -n python3 -B lib/configure-sso.py --rollback
 
 `verify-oidc.py` 在隔离容器验证错误签名、issuer/audience/owner/nonce、跨浏览器回调、过期及重放等拒绝行为。`verify-sso-browser.ps1` 使用独立 Chrome profile 验证一次密码跨应用登录、既有相册用户 ID、Joplin 一次性客户端授权码。其临时会话仅保存在主机私有 secrets，随后运行 `verify-shared-postgres.py` 验证跨库拒绝与笔记同步往返，并撤销测试会话。
 
+`verify-owner-entry.py` 验证实际浏览器身份与待验证身份分离。`verify-owner-login-browser.ps1` 使用已有受管理相册账号及独立 Chrome 配置验证：匿名密码入口、现有 owner 会话复用、相册身份遇到 Meta 会话过期时必须验证管理员、未验证时状态 API 返回 401、本地应急登录及相册会话保留。该脚本使用本地应急密码，不修改统一密码，也不代替正确统一密码的人工登录验收；当前 Windows 测试通过本机代理解析访问公开域名，仍验证 TLS。
+
 真实 iPhone、Android 应用首次登录仍需使用者安装后验收；浏览器及协议测试不等于真实手机客户端通过。
 
 上游参考：[Joplin SAML 配置](https://joplinapp.org/help/apps/server/saml/)、[Immich OAuth](https://docs.immich.app/administration/oauth/)、[authentik 文档](https://docs.goauthentik.io/)。版本以仓库镜像锁为准。
@@ -60,6 +62,8 @@ sudo -n python3 -B lib/configure-sso.py --rollback
 创建及删除跨越两个系统，以 `system/state/app-accounts/` 中的私有原子日志记录中间状态；失败可继续创建或重试删除，不能将只完成一侧的操作显示为成功。独立管理 API Key 仅存放在 system/secrets，限定用户管理权限，不返回网页，也不进入第三方业务容器。密钥、身份数据库及账号映射均参与既有配置/数据库备份。
 
 “进入相册”由已经登录的 NAS 管理员授权。后端生成 60 秒、一次性 authentik FlowToken，使用有过期及用户活动状态检查的专用登录流程，随后进入 Immich 正常的 OAuth 授权和 PKCE 回调。网页不会收到管理 API Key、用户密码或 Immich 会话令牌；OAuth state/verifier 通过应用 origin 的受绑定交接，在应用主机下用 HttpOnly cookie 交付，并清理旧相册浏览器登录。管理台与相册可使用不同子域名或端口；代理须将相册的 `/__garden/account-entry/*` 原样转发到管理服务，通过原管理会话批准、目标浏览器 nonce 和一次性消费保护交接，不共享父域 cookie、不放宽 CORS。部署与验收边界见 [自有域名](INGRESS.md#自有域名与子域名)。短时登录链接具有授权能力，不应复制给别人。
+
+Meta 登录先经过固定管理员入口，再进入 OIDC 提供方的授权检查。浏览器未登录或统一认证会话属于独立相册身份时，只显示管理员密码框；已有 owner 会话可继续复用。是否已验证 owner 必须读取实际 HTTP 请求的登录用户，不能使用认证计划中的待验证身份来跳过密码。密码阶段必须保留在缓存计划内，并在执行时重新判断、不缓存判断结果，避免缓存计划丢失待验证身份。提供方的 owner-only 策略与回调的 owner subject 校验仍保留，独立相册身份不会获得管理权限。Meta 登录不会替换已经建立的 Immich 应用会话；统一认证会话和各应用会话是不同层次。
 
 同一浏览器配置中的相册 cookie 与统一认证身份会随切换更新，其他已打开相册页应刷新；不承诺每个标签独立身份。原管理会话不改变，需恢复默认身份时可从账号列表进入受保护的原账号。已有手机客户端会话不会自动切换；手机首次仍需官方客户端的 OIDC 授权，浏览器验证不能代替 iPhone/Android 实机验收。需要同时使用多个身份时，使用独立浏览器配置。
 

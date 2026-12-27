@@ -1,0 +1,14 @@
+# This process has no NAS credentials, storage mounts or service control privileges.
+[Unit]
+Description=Independent unprivileged TCP forwarder
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=64 --exit-idle-time=60s 127.0.0.1:1445
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=64M
+TasksMax=16

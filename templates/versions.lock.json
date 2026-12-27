@@ -12,21 +12,21 @@
     "architecture": "amd64"
   },
   "IMMICH_SERVER_IMAGE": {
-    "source": "ghcr.io/immich-app/immich-server:v3.4.1",
-    "image": "ghcr.io/immich-app/immich-server@sha256:7c489add298fc2f92cda4c777de6462aa206877e04087b815f62c7664af0b53b",
-    "id": "sha256:7c489add298fc2f92cda4c777de6462aa206877e04087b815f62c7664af0b53b",
+    "source": "ghcr.io/immich-app/immich-server:v4.0.1",
+    "image": "ghcr.io/immich-app/immich-server@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907",
+    "id": "sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907",
     "architecture": "amd64"
   },
   "IMMICH_ML_IMAGE": {
-    "source": "ghcr.io/immich-app/immich-machine-learning:v3.4.1",
-    "image": "ghcr.io/immich-app/immich-machine-learning@sha256:8adebf414256f6e4f837bfbb66fa94f14f4da7260e3a1d65cbba49e4e35d8764",
-    "id": "sha256:8adebf414256f6e4f837bfbb66fa94f14f4da7260e3a1d65cbba49e4e35d8764",
+    "source": "ghcr.io/immich-app/immich-machine-learning:v4.0.1",
+    "image": "ghcr.io/immich-app/immich-machine-learning@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5",
+    "id": "sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5",
     "architecture": "amd64"
   },
   "POSTGRES_IMAGE": {
-    "source": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
-    "image": "ghcr.io/immich-app/postgres@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
-    "id": "sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23",
+    "source": "ghcr.io/immich-app/postgres:18-vectorchord1.1.1-pgvector0.8.7",
+    "image": "ghcr.io/immich-app/postgres@sha256:4925961ecf803aac98291f48ce127bbfd9710fbaaedf8520be8edbc14cdefc1d",
+    "id": "sha256:4925961ecf803aac98291f48ce127bbfd9710fbaaedf8520be8edbc14cdefc1d",
     "architecture": "amd64"
   },
   "VALKEY_IMAGE": {

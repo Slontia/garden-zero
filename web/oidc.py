@@ -46,7 +46,13 @@ class OIDC:
    self.pending[state]={'browser':hashlib.sha256(browser.encode()).hexdigest(),'nonce':nonce,'verifier':verifier,'next':next_path,'expires':time.time()+300}
   challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
   parameters={'client_id':self.config['client_id'],'redirect_uri':self.config['redirect_uri'],'response_type':'code','scope':'openid profile email','state':state,'nonce':nonce,'code_challenge':challenge,'code_challenge_method':'S256'}
-  return self.discovery()['authorization_endpoint']+'?'+urllib.parse.urlencode(parameters),browser
+  authorization=self.discovery()['authorization_endpoint']+'?'+urllib.parse.urlencode(parameters)
+  parsed=urllib.parse.urlsplit(authorization)
+  # Enter the fixed-owner flow before application policy checks. The provider
+  # still enforces owner-only access and the callback validates owner_sub.
+  origin=urllib.parse.urlsplit(self.config['issuer'])
+  entry=self.endpoint(origin.scheme+'://'+origin.netloc+'/auth/if/flow/garden-owner-entry/')
+  return entry+'?'+urllib.parse.urlencode({'next':parsed.path+'?'+parsed.query}),browser
  def validate_token(self,token,nonce):
   header=jwt.get_unverified_header(token)
   if header.get('alg')!='RS256' or not header.get('kid'):raise ValueError('Unsupported identity signature')

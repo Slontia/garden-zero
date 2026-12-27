@@ -4,14 +4,15 @@ import sys as _nas_sys
 _nas_sys.dont_write_bytecode=True
 import argparse,datetime,hashlib,json,os,subprocess,sys,tempfile,shlex
 from pathlib import Path
-from nasctl import cfg
+from nas_configuration import cfg
 from nas_runtime import user_mode, identity, unit_directory, unit_names, render_user_unit, systemctl, runtime_dir
-TOOLS=['nas_remote.py','nas_storage.py','nas_online.py','nas_backup_config.py','nas_backup_control.py','nas_continuous.py','nas_recovery.py','nas_backup_history.py','nas_cloud.py','nas_sso.py','nas_joplin.py','nas_database.py','nasctl.py','nas_ready.py','nas_resources.py','nas_apps.py','nas_access.py','nas_policy.py','soak-check.py','external-backup.py','nas_mirror.py','nas_sync.py',]
+TOOLS=['nas_remote.py','nas_storage.py','nas_online.py','nas_backup_config.py','nas_backup_control.py','nas_continuous.py','nas_recovery.py','nas_backup_history.py','nas_cloud.py','nas_sso.py','nas_joplin.py','nas_database.py','nasctl.py','nas_ready.py','nas_resources.py','nas_apps.py','nas_builtin.py','nas_access.py','nas_policy.py','soak-check.py','external-backup.py','nas_mirror.py','nas_sync.py',]
 TOOLS += ['nas_native_config.py','nas_native_cleanup.py','native-backup-cleanup.py','nas_native_preflight.py','nas_stream_restore.py','nas_stream.py','nas_objects.py','nas_btrfs_stream.py','nas_snapshot_budget.py','nas_native_state.py','nas_pg_stream.py','nas_pg_restore.py','nas_pg_backup.py','nas_native.py','nas_native_jobs.py','nas_native_monitor.py','native-backup-worker.py','native-backup.py']
 TOOLS += ['nas_btrfs_capability.py','nas_user_compose.py','nas_user_storage.py','nas_runtime.py','nas_paths.py','nas_backup_progress.py','nas_ports.py','nas_git.py','nas_accounts.py','nas_immich_accounts.py']
 TOOLS += ['nas_user_guard.py','nas_user_capture.py']
 TOOLS += ['nas_images.py','nas_namespace.py']
 TOOLS += ['nas_capacity.py','nas_updates.py','upgrade.py','nas_storage_metrics.py','nas_intelligence.py','nas_immich_ml.py','nas_cache.py']
+TOOLS += ['nas_upgrade_backup.py','nas_config_content.py','nas_locks.py','nas_maintenance.py','nas_database_storage.py','nas_pg_sql.py']
 UNITS=['nas-agent.service','nas-session.service','nas-soak.service','nas-soak.timer']
 
 def bundle(c):
@@ -61,6 +62,14 @@ def stage(c,directory):
  for path,data in bundle(c).items():
   target=directory/str(path).lstrip('/');target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
  return directory
+
+TOOLS += ['nas_registry.py','nas_lifecycle_plan.py','nas_commands.py','nas_state.py','nas_volume.py','nas_operations.py','nas_configuration.py','nas_lifecycle.py','nas_lifecycle_hooks.py']
+
+TOOLS += ['nas_log_redaction.py','nas_cloud_state.py','nas_recovery_secret.py','nas_cloud_scheduler.py','nas_recovery_state.py','nas_upgrade_guard.py','nas_config_sources.py']
+
+TOOLS += ['nas_cold_backup.py']
+
+TOOLS += ['nas_database_adapters.py','nas_immich_database.py']
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');p.add_argument('--apply',action='store_true');p.add_argument('--allow-update',action='store_true');p.add_argument('--stage');a=p.parse_args();c=cfg()

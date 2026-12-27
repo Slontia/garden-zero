@@ -4,14 +4,14 @@ import sys
 sys.dont_write_bytecode=True
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
-import argparse,os,stat,subprocess,hashlib,json,time,secrets
+import argparse,os,stat,subprocess,hashlib,json,time,secrets,tempfile
 from nas_stream import Repository,Journal,Missing
 from nas_btrfs_stream import Snapshots
 from nas_snapshot_budget import Budget
 
 p=argparse.ArgumentParser();p.add_argument('--run',action='store_true');p.add_argument('--workspace',type=Path,required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args()
 base=a.workspace.resolve();report=a.report.resolve()
-assert a.run and os.geteuid()==0 and base.parent==Path('/run/nas') and base.name.startswith('stream-eval-') and base.is_dir() and not report.exists()
+assert a.run and os.geteuid()==0 and base.parent==Path(tempfile.gettempdir()).resolve() and base.name.startswith('stream-eval-') and base.is_dir() and not report.exists()
 assert os.readlink('/proc/self/ns/mnt')!=os.readlink('/proc/1/ns/mnt'),'Requires a private mount namespace'
 work=base/'fixture';work.mkdir();loops=[];mounts=[];results=[];journal=None
 
@@ -109,3 +109,4 @@ finally:
   else:cleanup.append('Fixture tmpfs could not be unmounted')
  if cleanup:outcome.update(state='CLEANUP_FAILED',cleanup_errors=cleanup)
  report.write_text(json.dumps(outcome,indent=2));print('Fixture report:',report,flush=True)
+ if cleanup:raise RuntimeError('Fixture cleanup failed; inspect its report before removing temporary images')

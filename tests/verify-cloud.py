@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import http.cookiejar, json, subprocess, tempfile, time, unittest, threading
 from unittest.mock import patch
 import nas_cloud as cloud
+import nas_operations
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -88,7 +89,7 @@ class Tests(unittest.TestCase):
             with self.assertRaises(cloud.Interrupted):cloud.command(self.c,['restic','-r','fixture','check'])
             args=run.call_args.args[0];worker=args[args.index('--name')+1]
             self.assertTrue(worker.startswith('nas-backup-'))
-            self.assertEqual(cleanup.call_args.args[0],cloud.DOCKER+['stop','--time','10',worker])
+            self.assertEqual(cleanup.call_args.args[0],cloud.docker(self.c)+['stop','--time','10',worker])
 
     def test_new_marker_visibility_wait_is_bounded_and_fails_closed(self):
         def missing(source,error):error['errno']=2;return False
@@ -219,7 +220,7 @@ class Tests(unittest.TestCase):
         def verify(c,ident):
             entered.set();release.wait(5)
             value=cloud.metadata(c);value['accounts'][0]['state']='ready';cloud.save(self.host/'state/cloud-accounts.json',value);finished.set()
-        with patch.object(nasctl,'LOCK_ROOT',self.host/'state'),patch.object(cloud,'verify',side_effect=verify):
+        with patch.object(nas_operations,'runtime_dir',return_value=self.host/'state'),patch.object(cloud,'verify',side_effect=verify):
             try:
                 with nasctl.lock():
                     result=cloud.action(self.c,{'action':'cloud-verify','account':self.account['id']})
@@ -315,7 +316,7 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):fcntl.flock(second,fcntl.LOCK_EX|fcntl.LOCK_NB)
             cloud.update_account(c,self.account['id'],backup={'state':'success','consistency':'eventual'})
             return {'source':path.name,'accounts':[{'account':self.account['id'],'snapshot_id':'fixture'}]}
-        with patch.object(nasctl,'LOCK_ROOT',locks),patch.object(nas_online,'bundle',side_effect=bundle),patch.object(nasctl,'backup') as capture,patch.object(cloud,'backup',side_effect=upload) as backup,patch.object(cloud.threading,'Thread') as thread:
+        with patch.object(nasctl,'LOCK_ROOT',locks),patch.object(nas_operations,'runtime_dir',return_value=locks),patch.object(nas_online,'bundle',side_effect=bundle),patch.object(nasctl,'backup') as capture,patch.object(cloud,'backup',side_effect=upload) as backup,patch.object(cloud.threading,'Thread') as thread:
             cloud.start_backup(self.c)
             thread.call_args.kwargs['target']()
         self.assertEqual(json.loads((self.host/'state/cloud-backup.json').read_text())['state'],'success')

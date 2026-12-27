@@ -7,7 +7,10 @@ from pathlib import Path
 MODE=os.environ.get('NAS_MODE','meta')
 PUBLIC_ORIGIN=os.environ.get('NAS_PUBLIC_ORIGIN','').rstrip('/')
 ROOT=os.environ.get('NAS_DATA','/data')
-ADMIN=json.loads(Path('/credentials/admin.json').read_text())
+ASSETS=Path(__file__).resolve().parent
+CREDENTIALS=Path(os.environ.get('NAS_CREDENTIALS_DIR','/credentials'))
+CONTROL_SOCKET=os.environ.get('NAS_CONTROL_SOCKET','/control/control.sock')
+ADMIN=json.loads((CREDENTIALS/'admin.json').read_text())
 KEY=bytes.fromhex(ADMIN['hash'])
 COOKIE='nas_'+MODE+'_session'
 FAILURES={}
@@ -18,12 +21,12 @@ if os.environ.get('NAS_SSO_CONFIG'):
  SSO=OIDC(json.loads(Path(os.environ['NAS_SSO_CONFIG']).read_text()),MODE)
 STYLE='''body{margin:0;background:#f4f6fa;color:#182336;font:15px system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:32px 24px}h1{font-size:30px}header{display:flex;justify-content:space-between;align-items:center}.muted{color:#657287}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:16px}.card{background:white;padding:22px;border-radius:14px;border:1px solid #e4e8ef;margin:14px 0}button,.button{display:inline-block;border:0;border-radius:8px;padding:9px 13px;background:#235cce;color:white;text-decoration:none;cursor:pointer;margin:4px}button:disabled{opacity:.5;cursor:not-allowed}button.secondary{background:#e9eef7;color:#293b59}input{padding:12px;border:1px solid #c7d0dd;border-radius:8px;max-width:100%;box-sizing:border-box}pre{white-space:pre-wrap;word-break:break-word;background:#101e31;color:#d3e3ff;padding:18px;border-radius:8px}a{color:#235cce}li{margin:12px 0}.state{font-size:13px;color:#56657c}.good{color:#148454}.bad{color:#b54136}article{line-height:1.8}table{border-collapse:collapse;width:100%}td,th{text-align:left;border-bottom:1px solid #e7eaf0;padding:10px}.actions{display:flex;flex-wrap:wrap}#message{white-space:pre-wrap}code{background:#edf0f5;padding:2px 4px}'''
 def page(title,body,script='',layout=''):
- return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+html.escape(title)+'</title><style>'+STYLE+(Path('/app/meta.css').read_text() if layout else '')+'</style><body class="'+layout+'"><main>'+body+'</main>'+('<script>'+script+'</script>' if script else '')+'</body></html>'
+ return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+html.escape(title)+'</title><style>'+STYLE+((ASSETS/'meta.css').read_text() if layout else '')+'</style><body class="'+layout+'"><main>'+body+'</main>'+('<script>'+script+'</script>' if script else '')+'</body></html>'
 class UnixConnection(http.client.HTTPConnection):
  def connect(self):
-  self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(300);self.sock.connect('/control/control.sock')
+  self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.sock.settimeout(300);self.sock.connect(CONTROL_SOCKET)
 def agent(path,data=None):
- token=Path('/credentials/agent-token').read_text().strip();conn=UnixConnection('localhost',timeout=300)
+ token=(CREDENTIALS/'agent-token').read_text().strip();conn=UnixConnection('localhost',timeout=300)
  try:
   conn.request('POST' if data is not None else 'GET',path,body=json.dumps(data) if data is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
   response=conn.getresponse();body=json.loads(response.read())
@@ -56,10 +59,10 @@ def md(text):
  return ''.join(lines)
 
 JS='''async function request(path,body){let r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-NAS-Request':'1'},body:body?JSON.stringify(body):undefined});let d=await r.json();if(r.status===401){location='/';throw Error('请重新登录')}if(!r.ok)throw Error(d.error||'操作失败');return d}async function logout(){if(typeof forgetLocal==='function')forgetLocal();let result=await request('/api/logout',{});location=result.logout_url||'/'}'''
-MANAGEMENTJS=Path('/app/management.js').read_text()
+MANAGEMENTJS=(ASSETS/'management.js').read_text()
 from account_entry import Entry
 ACCOUNT_ENTRY=Entry(PUBLIC_ORIGIN,agent,COOKIE)
-METAJS=JS+MANAGEMENTJS+Path('/app/intelligence.js').read_text()+Path('/app/accounts.js').read_text()+Path('/app/upgrades.js').read_text()+Path('/app/dashboard.js').read_text()
+METAJS=JS+MANAGEMENTJS+(ASSETS/'accounts.js').read_text()+(ASSETS/'upgrades.js').read_text()+(ASSETS/'dashboard.js').read_text()
 
 class Handler(http.server.BaseHTTPRequestHandler):
  server_version='NAS'
@@ -173,8 +176,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     return self.send(200,page('零号庭院 · 登录' if MODE=='meta' else 'NAS 登录',body,script,'login' if MODE=='meta' else ''))
    if MODE=='meta':
     if path in ('/files','/browse'):return self.files(parsed)
-    if path=='/connect.js':return self.send(200,Path('/app/connect.js').read_text(),'application/javascript; charset=utf-8')
+    if path=='/connect.js':return self.send(200,(ASSETS/'connect.js').read_text(),'application/javascript; charset=utf-8')
     if path=='/api/sync/history':return self.json(200,agent('/sync/history'))
+    if path=='/api/file-access':return self.json(200,agent('/file-access'))
     if path=='/api/status':return self.json(200,agent('/status'))
     if path=='/api/system':return self.json(200,agent('/system'))
     for prefix in ('/api/app-logs/','/api/container-logs/'):
@@ -182,9 +186,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     if path.startswith('/api/logs/'):return self.json(200,agent(path[4:]))
     names={'/':('apps','dashboard','应用'),'/apps':('apps','dashboard','应用'),'/backups':('backups','backups','备份'),'/containers':('containers','containers','容器'),'/logs':('logs','logs','日志')}
     if path not in names:return self.json(404,{'error':'not found'})
-    active,name,title=names[path];nav=Path('/app/navigation.html').read_text().replace('class="nav-link" href="/'+active+'"','class="nav-link active" href="/'+active+'" aria-current="page"')
-    body=Path('/app/'+name+'.html').read_text().replace('<!--NAVIGATION-->',nav)
-    script=METAJS if name=='dashboard' else JS+(MANAGEMENTJS if name=='backups' else '')+Path('/app/'+name+'.js').read_text()
+    active,name,title=names[path];nav=(ASSETS/'navigation.html').read_text().replace('class="nav-link" href="/'+active+'"','class="nav-link active" href="/'+active+'" aria-current="page"')
+    body=(ASSETS/(name+'.html')).read_text().replace('<!--NAVIGATION-->',nav)
+    script=METAJS if name=='dashboard' else JS+(MANAGEMENTJS if name=='backups' else '')+(ASSETS/(name+'.js')).read_text()
     return self.send(200,page('零号庭院 · '+title,body,script,'dashboard')+('<script src="/connect.js"></script>' if name=='dashboard' else ''))
    if MODE=='files':return self.files(parsed)
    if MODE=='knowledge':return self.knowledge(parsed)
@@ -214,10 +218,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     entries.append('<a class="file-row" href="/files?path='+urllib.parse.quote(child,safe='')+'"><span class="file-icon" aria-hidden="true">'+('▰' if directory else '▤')+'</span><span class="file-name">'+html.escape(name)+'</span><span class="file-size">'+size+'</span><span aria-hidden="true">'+('›' if directory else '↓')+'</span></a>')
    crumbs='<a href="/files">全部文件</a>';parts=relative.split('/') if relative else []
    for index,part in enumerate(parts):crumbs+=' <span aria-hidden="true">/</span> <a href="/files?path='+urllib.parse.quote('/'.join(parts[:index+1]),safe='')+'">'+html.escape(part)+'</a>'
-   nav=Path('/app/navigation.html').read_text().replace('class="nav-link" href="/files"','class="nav-link active" href="/files" aria-current="page"')
-   body=nav+'<header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> <strong>文件</strong></div><div class="topbar-right"><button class="secondary" onclick="logout()">退出登录</button></div></header><section class="hero page-header"><div class="page-heading"><h1>文件</h1><p class="muted">浏览与下载你的 NAS 文件</p></div></section><section class="card file-browser"><div class="file-toolbar"><nav class="file-crumbs" aria-label="目录导航">'+crumbs+'</nav><input id="file-filter" type="search" placeholder="搜索当前目录" aria-label="搜索当前目录"></div><div class="file-caption"><span>'+str(len(entries))+' 个项目</span><span>只读访问</span></div><div id="file-list">'+(''.join(entries) or '<p class="file-empty">这个文件夹还是空的</p>')+'</div><p id="file-no-match" class="file-empty" hidden>没有匹配的文件</p></section>'
+   nav=(ASSETS/'navigation.html').read_text().replace('class="nav-link" href="/files"','class="nav-link active" href="/files" aria-current="page"')
+   body=nav+'<header class="topbar"><div class="breadcrumb">工作空间 <span>/</span> <strong>文件</strong></div><div class="topbar-right"><button class="secondary" onclick="logout()">退出登录</button></div></header><section class="hero page-header"><div class="page-heading"><h1>文件</h1><p class="muted">浏览与下载你的 NAS 文件</p></div></section>'+(ASSETS/'file-access.html').read_text()+'<section class="card file-browser"><div class="file-toolbar"><nav class="file-crumbs" aria-label="目录导航">'+crumbs+'</nav><input id="file-filter" type="search" placeholder="搜索当前目录" aria-label="搜索当前目录"></div><div class="file-caption"><span>'+str(len(entries))+' 个项目</span><span>只读访问</span></div><div id="file-list">'+(''.join(entries) or '<p class="file-empty">这个文件夹还是空的</p>')+'</div><p id="file-no-match" class="file-empty" hidden>没有匹配的文件</p></section>'
    script=JS+"document.querySelector('#file-filter').oninput=e=>{let visible=0;for(let row of document.querySelectorAll('.file-row')){row.hidden=!row.querySelector('.file-name').textContent.toLocaleLowerCase().includes(e.target.value.toLocaleLowerCase());if(!row.hidden)visible++}document.querySelector('#file-no-match').hidden=visible!==0||!e.target.value}"
-   self.send(200,page('零号庭院 · 文件',body,script,'dashboard'))
+   self.send(200,page('零号庭院 · 文件',body,script+';\n'+(ASSETS/'file-access.js').read_text(),'dashboard'))
   finally:os.close(fd)
  def knowledge(self,parsed):
   params=urllib.parse.parse_qs(parsed.query);article=params.get('article',[''])[0];query=params.get('q',[''])[0].casefold()
@@ -247,4 +251,4 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.send(200,page('私人知识库',body,JS))
 if __name__=='__main__':
  signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
- http.server.ThreadingHTTPServer(('0.0.0.0',8080),Handler).serve_forever()
+ http.server.ThreadingHTTPServer((os.environ.get('NAS_LISTEN_HOST','0.0.0.0'),int(os.environ.get('NAS_LISTEN_PORT','8080'))),Handler).serve_forever()

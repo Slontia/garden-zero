@@ -5,7 +5,9 @@ sys.dont_write_bytecode=True
 import argparse,json,os,secrets,subprocess,urllib.request,urllib.parse,xml.etree.ElementTree as ET
 from pathlib import Path
 from nas_ports import local as local_endpoint
-from nasctl import cfg,lock,compose,wait_services
+from nas_configuration import cfg
+from nas_operations import lock
+from nas_commands import compose,wait_services
 from nas_runtime import docker
 
 def configure(c):
@@ -51,7 +53,7 @@ def configure(c):
  (host/'config/config.json').write_text(json.dumps(c,indent=2)+'\n')
  (host/'state/sso-accounts.json').write_text(json.dumps({'state':'enabled_pending_acceptance' if c.get('sso',{}).get('enabled') else 'configured_pending_acceptance','owner_uuid':report['owner_uuid'],'owner_pk':report['owner_pk'],'immich_user_id':users[0]['id'],'joplin_email':account['email'],'joplin_user_id':joplin_users[0]['id'],'account_creation_disabled':True},indent=2)+'\n')
  # Reapply declared multi-identity providers after the baseline owner setup.
- from nas_apps import APPS
+ from nas_registry import APPS
  from nas_accounts import adapter
  for app,registration in APPS.items():
   if registration.get('accounts') and (host/'state/app-accounts'/('provider-'+app+'.json')).exists():
@@ -116,8 +118,8 @@ def rollback(c):
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser();group=parser.add_mutually_exclusive_group();group.add_argument('--activate',action='store_true');group.add_argument('--rollback',action='store_true');args=parser.parse_args()
- with lock():
-  c=cfg()
+ c=cfg()
+ with lock(c=c):
   if args.rollback:rollback(c)
   elif args.activate:activate(c)
   else:configure(c)

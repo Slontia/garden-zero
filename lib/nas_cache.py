@@ -4,7 +4,7 @@ from pathlib import Path
 from nas_paths import absolute
 
 def declarations():
- from nas_apps import APPS
+ from nas_registry import APPS
  result={}
  for app in APPS.values():
   for key,spec in app.get('caches',{}).items():

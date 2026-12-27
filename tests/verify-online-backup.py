@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
 import contextlib,datetime,json,tempfile,types,unittest
 from unittest.mock import patch
-import nas_online as online,nas_backup_control as control,nas_cloud as cloud,nasctl,nas_database,nas_backup_config
+import nas_online as online,nas_backup_control as control,nas_cloud as cloud,nas_commands,nas_volume,nas_database,nas_backup_config
 
 class Tests(unittest.TestCase):
  def setUp(self):
@@ -16,8 +16,8 @@ class Tests(unittest.TestCase):
   self.original=self.h/'data/original.bin';self.original.write_bytes(b'unchanged'*1024*256)
   self.stack=contextlib.ExitStack();self.addCleanup(self.stack.close)
   def mock(obj,key,**kw):return self.stack.enter_context(patch.object(obj,key,**kw))
-  mock(nasctl,'volume');mock(nasctl,'verify_mount');self.compose=mock(nasctl,'compose')
-  mock(nasctl,'inventory',return_value=[{'service':'database','state':'running','health':'healthy'}])
+  mock(nas_volume,'volume');mock(nas_volume,'verify_mount');self.compose=mock(nas_commands,'compose')
+  mock(nas_commands,'inventory',return_value=[{'service':'database','state':'running','health':'healthy'}])
   mock(nas_database,'application_databases',return_value=('alpha','beta'));mock(nas_database,'primary_database',return_value='alpha')
   mock(nas_backup_config,'archive_config',side_effect=lambda c,path:path.write_bytes(b'configuration-fixture'))
   def command(args,**kw):
@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
    (stage/'database.dump').write_bytes(b'corrupt')
    with self.assertRaisesRegex(RuntimeError,'checksum'):online.validate(self.c,stage)
  def test_source_not_ready_is_not_silently_a_files_only_success(self):
-  with patch.object(nasctl,'inventory',return_value=[]):
+  with patch.object(nas_commands,'inventory',return_value=[]):
    with self.assertRaisesRegex(RuntimeError,'数据库'):
     with online.bundle(self.c):pass
   self.assertEqual(list((self.h/'runtime').iterdir()),[])

@@ -27,6 +27,15 @@ with transaction.atomic():
  PolicyBinding.objects.update_or_create(target=password_binding,order=0,defaults={'policy':identify,'enabled':True,'timeout':30})
  limit,_=ReputationPolicy.objects.update_or_create(name='garden-login-limit',defaults={'check_ip':True,'check_username':False,'threshold':-10})
  PolicyBinding.objects.update_or_create(target=flow,order=1,defaults={'policy':limit,'enabled':True,'negate':True,'timeout':30})
+ # Evaluate at execution (not planning): cached plans discard pending identity.
+ # Owner entry authenticates before the provider evaluates application access.
+ entry,_=Flow.objects.update_or_create(slug='garden-owner-entry',defaults={'name':'管理员登录','title':'登录零号庭院管理台','designation':'authentication','authentication':'none','denied_action':'message'})
+ entry_password,_=FlowStageBinding.objects.update_or_create(target=entry,order=10,defaults={'stage':password,'evaluate_on_plan':False,'re_evaluate_policies':True})
+ FlowStageBinding.objects.update_or_create(target=entry,order=20,defaults={'stage':login,'evaluate_on_plan':False,'re_evaluate_policies':True})
+ entry_identify,_=ExpressionPolicy.objects.update_or_create(name='garden-owner-entry-password',defaults={'expression':"user = ak_user_by(username='owner')\nif user is None or not user.is_active:\n    return True\nrequest.context['pending_user'] = user\nif 'flow_plan' in request.context:\n    request.context['flow_plan'].context['pending_user'] = user\nreturn not (request.http_request.user.is_authenticated and request.http_request.user.pk == user.pk)"})
+ PolicyBinding.objects.update_or_create(target=entry_password,order=0,defaults={'policy':entry_identify,'enabled':True,'timeout':30,'failure_result':True})
+ PolicyBinding.objects.update_or_create(target=entry,order=1,defaults={'policy':limit,'enabled':True,'negate':True,'timeout':30})
+ # End owner entry.
  allow,_=ExpressionPolicy.objects.update_or_create(name='garden-owner-only',defaults={'expression':"return request.user.is_authenticated and request.user.username == 'owner'"})
  authorization=Flow.objects.get(slug='default-provider-authorization-implicit-consent')
  invalidation=Flow.objects.get(slug='default-invalidation-flow')

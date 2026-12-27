@@ -7,6 +7,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'web'))
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from oidc import OIDC
+def authorization_params(location):
+ outer=urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+ return urllib.parse.parse_qs(urllib.parse.urlsplit(outer['next'][0]).query)
+
 class Tests(unittest.TestCase):
  def setUp(self):
   self.key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
@@ -35,7 +39,8 @@ class Tests(unittest.TestCase):
   for algorithm,key in [('none',None),('HS256','a'*32)]:
    with self.assertRaises(Exception):self.client.validate_token(jwt.encode(self.claims,key,algorithm=algorithm,headers={'kid':'test'}),'nonce')
  def test_browser_binding_and_replay(self):
-  location,browser=self.client.start('/apps');args=urllib.parse.parse_qs(urllib.parse.urlsplit(location).query);state=args['state'][0]
+  location,browser=self.client.start('/apps');args=authorization_params(location);state=args['state'][0]
+  self.assertEqual(urllib.parse.urlsplit(location).path,'/auth/if/flow/garden-owner-entry/')
   self.assertEqual(args['code_challenge_method'],['S256']);self.assertNotIn('client_secret',args)
   self.claims['nonce']=args['nonce'][0];query=urllib.parse.urlencode({'state':state,'code':'once'})
   with self.assertRaises(Exception):self.client.finish(query,'wrong-browser')
@@ -43,7 +48,7 @@ class Tests(unittest.TestCase):
   with self.assertRaises(Exception):self.client.finish(query,browser)
  def test_redirect_and_expiry(self):
   for path in ['https://evil.test','//evil.test','/\\evil','/\nevil']:
-   location,browser=self.client.start(path);state=urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)['state'][0];self.assertEqual(self.client.pending[state]['next'],'/')
+   location,browser=self.client.start(path);state=authorization_params(location)['state'][0];self.assertEqual(self.client.pending[state]['next'],'/')
   self.client.pending[state]['expires']=time.time()-1
   with self.assertRaises(Exception):self.client.finish(urllib.parse.urlencode({'state':state,'code':'once'}),browser)
  def test_untrusted_discovery_endpoint(self):

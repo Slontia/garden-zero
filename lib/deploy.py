@@ -5,7 +5,11 @@ _nas_sys.dont_write_bytecode=True
 import argparse,importlib.util,json,os,subprocess,sys,time,urllib.request,datetime
 from pathlib import Path
 from nas_ports import local as local_endpoint
-from nasctl import cfg,volume,inventory,lock,DOCKER
+from nas_configuration import cfg
+from nas_volume import volume
+from nas_commands import inventory
+from nas_operations import lock
+from nas_runtime import docker
 from nas_runtime import user_mode, identity, verify_daemon, systemctl, unit, unit_names
 
 def module(name):
@@ -24,8 +28,8 @@ def account(c):
 def check_ports(c):
  import socket
  from nas_ports import configured,SERVICES,TCP
- ids=subprocess.check_output(DOCKER+['ps','-q'],text=True).split()
- infos=json.loads(subprocess.check_output(DOCKER+['inspect']+ids,text=True)) if ids else []
+ ids=subprocess.check_output(docker(c)+['ps','-q'],text=True).split()
+ infos=json.loads(subprocess.check_output(docker(c)+['inspect']+ids,text=True)) if ids else []
  listeners=c.get('network_listeners',{})
  for key,port in configured(c).items():
   addresses=[listeners.get('tcp_ipv4','127.0.0.1'),listeners.get('tcp_ipv6','::1')] if key in TCP else ['127.0.0.1']
@@ -62,17 +66,17 @@ def main():
   print(json.dumps({'mode':'read_only','missing_images':missing,'host_files':host_files,'ingress':settings(c)['provider'],'external_authorization':'Existing identity preserved; authorization depends on the selected optional ingress adapter','physical_disk_format':False,'start_requested':False},indent=2));return
  report={'time':datetime.datetime.now(datetime.timezone.utc).isoformat(),'state':'running','start_requested':a.start,'steps':[]};state=Path(c['host'])/'state/deployment.json'
  try:
-  with lock():
+  with lock(c=c):
    if blocked_services(c):raise RuntimeError("Resolve the interrupted application upgrade before deploying")
    if a.build:
     for tag,directory in [('nas/web:1','web'),('nas/services:1','services')]:
-     subprocess.run(DOCKER+['build','--pull=false','-t',tag,str(Path(c['root'])/directory)],check=True)
+     subprocess.run(docker(c)+['build','--pull=false','-t',tag,str(Path(c['root'])/directory)],check=True)
    for key in missing:
     if key in env.LOCAL:continue
     if not a.fetch:raise RuntimeError('Pinned image missing; --fetch required: '+key)
-    subprocess.run(DOCKER+['pull',locks[key]['image']],check=True)
+    subprocess.run(docker(c)+['pull',locks[key]['image']],check=True)
    if a.build:
-    subprocess.run(DOCKER+['build','--pull=false','--build-arg','RCLONE_IMAGE='+locks['RCLONE_IMAGE']['image'],'--build-arg','RESTIC_IMAGE='+locks['RESTIC_IMAGE']['image'],'-f',str(Path(c['root'])/'services/cloud-backup.Dockerfile'),'-t',locks['CLOUD_BACKUP_IMAGE']['source'],str(Path(c['root'])/'services')],check=True)
+    subprocess.run(docker(c)+['build','--pull=false','--build-arg','RCLONE_IMAGE='+locks['RCLONE_IMAGE']['image'],'--build-arg','RESTIC_IMAGE='+locks['RESTIC_IMAGE']['image'],'-f',str(Path(c['root'])/'services/cloud-backup.Dockerfile'),'-t',locks['CLOUD_BACKUP_IMAGE']['source'],str(Path(c['root'])/'services')],check=True)
    report['steps'].append({'environment':env.generate(c)})
    versions=json.loads((Path(c['host'])/'config/versions.json').read_text())
    if user_mode(c):
@@ -86,7 +90,7 @@ def main():
     from nas_user_compose import render
     (Path(c['host'])/'config/nas.yml').write_bytes(render(c))
    compose_source = Path(c['host'])/'config/nas.yml' if user_mode(c) else Path(c['root'])/'compose/nas.yml'
-   subprocess.run(DOCKER+['compose','--project-name',c['project'],'--env-file',str(Path(c['host'])/'config/compose.env'),'-f',str(compose_source),'--profile','*','config','--quiet'],check=True)
+   subprocess.run(docker(c)+['compose','--project-name',c['project'],'--env-file',str(Path(c['host'])/'config/compose.env'),'-f',str(compose_source),'--profile','*','config','--quiet'],check=True)
    cmd=[sys.executable,str(Path(__file__).with_name('install-host.py')),'--apply']
    if a.allow_host_update:cmd.append('--allow-update')
    subprocess.run(cmd,check=True);report['steps'].append({'host_files':'installed'})
@@ -98,17 +102,17 @@ def main():
    subprocess.run(systemctl(c,'start',unit(c,'agent'),unit(c,'soak').replace('.service','.timer'),unit(c,'session')),check=True)
    if session_active and user_mode(c):
     # An active oneshot session does not rerun ExecStart after an update.
-    from nasctl import start
-    with lock(timeout=30):start(c,'all')
+    from nas_lifecycle import start
+    with lock(timeout=30, c=c):start(c,'all')
    report['steps'].append({'account':account(c) if any(r['service']=='immich-server' and r['state']=='running' for r in inventory(c)) else 'skipped_disabled_immich'})
   if a.start:
    from nas_native_config import enabled as native_enabled
    if native_enabled(c) and (not user_mode(c) or c.get('backup_capability_registered')):
     from nas_native import Manager
-    with lock(timeout=30):report['steps'].append({'native_backup':Manager(c).prepare()})
+    with lock(timeout=30, c=c):report['steps'].append({'native_backup':Manager(c).prepare()})
     if c.get('cloud_bridge_prepared') and not (Path(c['host'])/'secrets/cloud-bridge-hardened.json').is_file():
      from nas_cloud import harden
-     with lock(timeout=30):harden(c)
+     with lock(timeout=30, c=c):harden(c)
      report['steps'].append({'cloud_gateway':'hardened'})
   if a.register_login:
    if user_mode(c):raise RuntimeError('User-mode startup is managed by the user systemd manager')

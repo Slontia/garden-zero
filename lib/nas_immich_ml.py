@@ -57,7 +57,7 @@ class Intelligence:
   if result.returncode:raise RuntimeError('索引统计暂不可用，请检查数据库状态')
   return json.loads(result.stdout.strip())
  def ready(self):
-  from nasctl import inventory
+  from nas_commands import inventory
   rows={r['service']:r for r in inventory(self.c)}
   if any(rows.get(s,{}).get('state')!='running' or rows[s].get('health')!='healthy' for s in (self.spec['service'],self.spec['ml_service'])):raise RuntimeError('请先开启相册及智能检索功能')
  def validate_model(self,name,kind='search'):
@@ -71,7 +71,7 @@ class Intelligence:
   config=json.loads(path.read_text());ml=config.get('machineLearning',{})
   base.update(configured_model=ml.get('clip',{}).get('modelName','ViT-B-32__openai'),face_model=ml.get('facialRecognition',{}).get('modelName','buffalo_l'))
   try:
-   from nasctl import inventory
+   from nas_commands import inventory
    rows={r['service']:r for r in inventory(self.c)}
    if rows.get(self.spec['service'],{}).get('health')!='healthy' or rows.get(self.spec['service'],{}).get('state')!='running':return {**base,'state':'unavailable','error':'相册未就绪，进度暂不可用'}
    key=(str(self.host),self.app)
@@ -146,7 +146,7 @@ assert len(v)==spec['dimensions'] and np.isfinite(v).all();print('MODEL_READY')
   result=subprocess.run(docker(self.c)+['exec','-i',self.c['project']+'-'+self.spec['ml_service']+'-1','python','-c',code],input=json.dumps(model),text=True,capture_output=True,timeout=3650)
   if result.returncode or 'MODEL_READY' not in result.stdout.splitlines():raise RuntimeError('人脸检测或识别模型验证失败；原配置保持不变，请查看机器学习日志')
  def prepare(self,row):
-  from nas_updates import ensure_start
+  from nas_upgrade_guard import ensure_start
   kind=row.get('kind','search');model=self.validate_model(row['model'],kind);self.ready();ensure_start(self.c,[self.spec['service'],self.spec['ml_service']])
   self.idle_queues()
   self.capacity(model)
@@ -157,7 +157,8 @@ assert len(v)==spec['dimensions'] and np.isfinite(v).all();print('MODEL_READY')
    q=queues[name]
    if any(q['statistics'].get(k,0) for k in ('active','waiting','delayed','paused')) or q['isPaused']:raise RuntimeError('相关索引任务未结束或已暂停，请完成后再切换模型')
  def switch(self,row,update,prepared=False):
-  from nasctl import compose,wait_services,volume,verify_mount
+  from nas_commands import compose,wait_services
+  from nas_volume import volume,verify_mount
   kind=row.get('kind','search');spec=KINDS[kind];model=self.validate_model(row['model'],kind)
   if not prepared:self.prepare(row)
   # Recheck after acquiring exclusive access: preparation may have taken minutes.

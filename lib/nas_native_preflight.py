@@ -5,7 +5,7 @@ from nas_runtime import database_parent
 
 def inspect(c):
  from nas_storage import verify
- from nas_pg_backup import details
+ from nas_pg_backup import details,prepare
  verify(c)
  for executable in ('btrfs','systemd-run','systemctl','ionice','nice'):
   if not shutil.which(executable):raise RuntimeError('Missing native backup prerequisite: '+executable)
@@ -22,8 +22,10 @@ def inspect(c):
   nested=subprocess.check_output(['btrfs','subvolume','list','-o',c['data']],text=True)
   if nested.strip():raise RuntimeError('Nested data subvolumes require an explicit backup resource adapter')
  info=details(c)
- if not 140000<=int(info['version'])<150000:raise RuntimeError('Physical recovery adapter is currently validated for PostgreSQL 14 only')
+ registration=prepare(c)  # Detect stale migrated-cluster registration before uploading files.
+ major=int(info['version'])//10000
+ if major not in (14,18):raise RuntimeError('Physical recovery adapter is validated for PostgreSQL 14 and 18 only')
  data_free=shutil.disk_usage(c['data']).free;internal_free=shutil.disk_usage(database_parent(c)).free
  if data_free<c['critical_outer_free']+4*1024**3:raise RuntimeError('Insufficient data-volume checkpoint safety reserve')
  if internal_free<c.get('critical_image_outer_free',c['critical_outer_free'])+256*1024**2:raise RuntimeError('Insufficient internal-volume online-base safety reserve')
- return {'state':'ready_for_preparation','read_only':True,'filesystem':c['data_storage']['driver'],'postgres_major':14,'resource_controls':['cpu','memory','io'],'data_free':data_free,'internal_free':internal_free,'business_restart':False}
+ return {'state':'ready_for_preparation','read_only':True,'filesystem':c['data_storage']['driver'],'postgres_major':major,'database_backup':registration['state'],'resource_controls':['cpu','memory','io'],'data_free':data_free,'internal_free':internal_free,'business_restart':False}

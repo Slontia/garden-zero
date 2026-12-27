@@ -10,7 +10,7 @@ script=r'''
 const vm=require('vm'),assert=require('assert/strict'),fs=require('fs'),p=JSON.parse(fs.readFileSync(0,'utf8'));
 (async()=>{
 const elements={};function node(tag='div'){return {querySelectorAll(){return []},classList:{add(){}},tag,dataset:{},style:{},attrs:{},children:[],textContent:'',setAttribute(k,v){this.attrs[k]=v},append(...v){this.children.push(...v)},replaceChildren(...v){this.children=v}}}
-const ctx={attachAccounts(){},updateAccounts(){},attachUpgrade(){},updateUpgrade(){},window:{},document:{createElement:node,querySelector:s=>elements[s]??=node(),querySelectorAll:()=>[]},location:{hash:'',protocol:'https:',hostname:'test'},setInterval(){}};
+const ctx={attachIntelligence(){},updateIntelligence(){},attachAccounts(){},updateAccounts(){},attachUpgrade(){},updateUpgrade(){},window:{},document:{createElement:node,querySelector:s=>elements[s]??=node(),querySelectorAll:()=>[]},location:{hash:'',protocol:'https:',hostname:'test'},setInterval(){}};
 vm.createContext(ctx);vm.runInContext(p.common+'\n'+p.dashboard.replace('decorateIcons();refresh();setInterval(refresh,30000);setInterval(tickUptime,1000);setInterval(()=>{if(appsTransitioning())refresh()},1500);',''),ctx);
 vm.runInContext(`
 const fixture={docker:'ready',data_access:{state:'verified',rules:[]},apps:{},operations:{},syncthing:{},git:{}};

@@ -16,7 +16,7 @@ class Tests(unittest.TestCase):
   self.c={'host':str(self.root)};cloud.save(self.root/'state/cloud-accounts.json',{'accounts':[{'id':name,'state':'ready','backup':{'state':'running','last_success':'prior'}} for name in ('first','second')]})
   self.row=begin(self.c,'cloud');self.spec={'id':self.row['id'],'accounts':['first','second']};self.specfile=self.root/'state/spec.json';self.specfile.write_text('fixture');self.visited=[]
  @contextlib.contextmanager
- def lifecycle(self,shared=False):
+ def lifecycle(self,shared=False,*,c=None):
   with (self.root/'lifecycle.lock').open('a') as stream:
    fcntl.flock(stream,fcntl.LOCK_SH if shared else fcntl.LOCK_EX);yield
  def run_job(self,backup):

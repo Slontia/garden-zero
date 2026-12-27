@@ -6,7 +6,7 @@ ACTIVE=('validating','switching','queueing')
 
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def capability(app):
- from nas_apps import APPS
+ from nas_registry import APPS
  if not isinstance(app,str) or app not in APPS or not APPS[app].get('intelligence'):raise RuntimeError('此应用不支持模型管理')
  return APPS[app]['intelligence']
 def adapter(c,app):
@@ -28,16 +28,18 @@ def state(c,app):
 def save(c,app,row):atomic(directory(c)/(app+'.json'),row)
 def public(row):return {k:v for k,v in row.items() if k in ('id','state','phase','kind','model','previous_model','started','finished','error','committing')}
 def work(c,app,row):
- from nasctl import application_lock,audit,volume,verify_mount
+ from nas_operations import application_lock
+ from nas_state import audit
+ from nas_volume import volume,verify_mount
  try:
   client=adapter(c,app)
   def update(**values):row.update(values);save(c,app,row)
   # Shared application access allows accounts, while stopping/upgrading remains exclusive.
-  with application_lock(app,{'action':'app-intelligence','operation':'prepare-model'},shared=True):
+  with application_lock(app,{'action':'app-intelligence','operation':'prepare-model'},shared=True, c=c):
    volume(c);verify_mount(c)
    if (Path(c['host'])/'state/deployment-blocked').exists():raise RuntimeError('存储保护已开启，不能切换模型')
    client.prepare(row)
-  with application_lock(app,{'action':'app-intelligence','operation':'apply-model'}):
+  with application_lock(app,{'action':'app-intelligence','operation':'apply-model'}, c=c):
    volume(c);verify_mount(c)
    if (Path(c['host'])/'state/deployment-blocked').exists():raise RuntimeError('存储保护已开启，不能切换模型')
    client.switch(row,update,prepared=True)

@@ -4,7 +4,7 @@ import sys
 sys.dont_write_bytecode=True
 import argparse
 from pathlib import Path
-from nasctl import cfg
+from nas_configuration import cfg
 from nas_native_cleanup import cleanup,task_id
 p=argparse.ArgumentParser();group=p.add_mutually_exclusive_group(required=True);group.add_argument('--task');group.add_argument('--orphans',action='store_true');args=p.parse_args()
 c=cfg()

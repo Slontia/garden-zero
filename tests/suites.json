@@ -1,0 +1,40 @@
+{
+  "unit": [
+    "verify-upgrades.py",
+    "verify-upgrade-backup.py",
+    "verify-config-content.py",
+    "verify-maintenance.py",
+    "verify-concurrent-apps.py",
+    "verify-pg-rebind.py",
+    "verify-native-database.py",
+    "verify-native-worker.py",
+    "verify-cloud.py",
+    "verify-user-config-capture.py",
+    "verify-container-recovery.py",
+    "verify-continuous-backup.py",
+    "verify-instance-database.py",
+    "verify-lifecycle-registry.py",
+    "verify-instance-context.py",
+    "verify-native-cleanup.py",
+    "verify-native-storage.py",
+    "verify-user-runtime.py",
+    "verify-builtin-access.py",
+    "verify-native-monitor.py",
+    "verify-stream-restore.py",
+    "verify-database-registry.py",
+    "verify-test-safety.py",
+    "verify-app-accounts.py",
+    "verify-online-backup.py",
+    "verify-intelligence.py",
+    "verify-readiness.py"
+  ],
+  "contracts": [
+    "verify-install-artifact.py",
+    "verify-boundaries.py",
+    "verify-upgrades-js.py",
+    "verify-file-page.py",
+    "verify-file-access-js.py",
+    "verify-owner-entry.py",
+    "verify-app-capabilities.py"
+  ]
+}

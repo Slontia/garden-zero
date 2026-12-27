@@ -102,7 +102,7 @@ def history(c):
 def restore_copy(c,name,version):
  """Publish a new copy from an API-listed immutable archive. Never overwrite original/history."""
  import contextlib,datetime,hashlib,os,secrets,shutil,stat
- from nasctl import volume
+ from nas_volume import volume
  parts=relative_parts(name)
  if not isinstance(version,str) or len(version)>80:raise RuntimeError('历史版本标识无效')
  if (Path(c['host'])/'state/deployment-blocked').exists():raise RuntimeError('存储保护中，暂不能恢复')

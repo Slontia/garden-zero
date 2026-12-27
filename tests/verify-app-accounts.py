@@ -22,7 +22,7 @@ class Client:
 class Tests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.c={'host':self.tmp.name};(Path(self.tmp.name)/'state').mkdir();self.client=Client();self.key=str(uuid.uuid4())
-  self.stack=contextlib.ExitStack();self.stack.enter_context(patch('nas_accounts.adapter',return_value=self.client));self.stack.enter_context(patch('nasctl.application_lock',side_effect=lambda *a,**k:contextlib.nullcontext()));self.stack.enter_context(patch('nasctl.audit'));self.stack.enter_context(patch('nasctl.volume'));self.stack.enter_context(patch('nasctl.verify_mount'))
+  self.stack=contextlib.ExitStack();self.stack.enter_context(patch('nas_accounts.adapter',return_value=self.client));self.stack.enter_context(patch('nas_operations.application_lock',side_effect=lambda *a,**k:contextlib.nullcontext()));self.stack.enter_context(patch('nas_state.audit'));self.stack.enter_context(patch('nas_volume.volume'));self.stack.enter_context(patch('nas_volume.verify_mount'))
  def tearDown(self):self.stack.close();self.tmp.cleanup()
  def call(self,op,**values):return accounts.action(self.c,{'app':'immich','operation':op,**values})
  def create(self):return self.call('create',request_id=self.key,name='Private')

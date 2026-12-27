@@ -3,7 +3,12 @@ import sys as _nas_sys
 _nas_sys.dont_write_bytecode=True
 import contextlib,json,time,urllib.request
 from pathlib import Path
-from nasctl import cfg,inventory,verify_mount,read_state,volume,autostart,lock,MODULES
+from nas_configuration import cfg
+from nas_commands import inventory
+from nas_volume import verify_mount,volume
+from nas_state import read_state,autostart
+from nas_operations import lock
+from nas_registry import MODULES
 from nas_policy import observation
 
 def probe(c):
@@ -12,7 +17,7 @@ def probe(c):
     from nas_ports import local
     if not enabled(c): return True
     with contextlib.ExitStack() as stack:
-        try: stack.enter_context(lock(shared=True))
+        try: stack.enter_context(lock(shared=True, c=c))
         except RuntimeError: return True  # Exclusive maintenance is not a service failure.
         volume(c); verify_mount(c)
         active = {row['service']: row for row in inventory(c)}

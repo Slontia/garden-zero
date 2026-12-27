@@ -4,13 +4,18 @@ import sys as _nas_sys
 _nas_sys.dont_write_bytecode=True
 import argparse,datetime,json,shutil,subprocess
 from pathlib import Path
-from nasctl import cfg,DOCKER,lock,compose,audit,volume
+from nas_configuration import cfg
+from nas_runtime import docker
+from nas_operations import lock
+from nas_commands import compose
+from nas_state import audit
+from nas_volume import volume
 from nas_sync import prepare,api
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');a=p.parse_args();c=cfg()
  if not a.apply:print(json.dumps({'mode':'read_only','space':'共享','source':'data/shared','sync':'full-copy sendreceive','history_versions':20,'conflicts':'unlimited copies','mac_pairing':'required'},ensure_ascii=False));return
- with lock():
+ with lock(c=c):
   volume(c)
   state=Path(c['host'])/'state';stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S');saved=state/('full-sync-migration-'+stamp);saved.mkdir(mode=0o700)
   for source in [Path(c['host'])/'config/config.json',state/'syncthing/config.xml']:

@@ -11,7 +11,7 @@ import nasctl as n
 
 class Tests(unittest.TestCase):
  def test_canonical_ids_are_stable_and_valid(self):
-  self.assertEqual(set(a.APPS),{'immich','files','shared','joplin','git','platform'})
+  self.assertEqual(set(a.APPS),{'immich','shared','joplin','git','platform'})
   self.assertTrue(all(re.fullmatch('[a-z][a-z0-9-]*',key) for key in a.APPS))
  def test_owned_data_paths_match_their_application(self):
   for key,app in a.APPS.items():

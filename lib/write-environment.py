@@ -4,7 +4,8 @@ import sys as _nas_sys
 _nas_sys.dont_write_bytecode=True
 import argparse,json,os,subprocess,ipaddress
 from pathlib import Path
-from nasctl import cfg,DOCKER
+from nas_configuration import cfg
+from nas_runtime import docker
 from nas_updates import effective_locks
 LOCAL={'NAS_WEB_IMAGE','NAS_SERVICES_IMAGE','CLOUD_BACKUP_IMAGE'}
 EXPECTED=LOCAL|{'OPENLIST_IMAGE','RCLONE_IMAGE','IMMICH_SERVER_IMAGE','IMMICH_ML_IMAGE','POSTGRES_IMAGE','VALKEY_IMAGE','SYNCTHING_IMAGE','RESTIC_IMAGE','JOPLIN_IMAGE','AUTHENTIK_IMAGE'}
@@ -14,7 +15,7 @@ def resolve(c):
  for name,item in locks.items():
   ref=item['source'] if name in LOCAL else item['image']
   if name not in LOCAL and '@sha256:' not in ref:raise RuntimeError('Remote image is not digest pinned: '+name)
-  try:info=json.loads(subprocess.check_output(DOCKER+['image','inspect',ref],stderr=subprocess.DEVNULL,text=True))[0]
+  try:info=json.loads(subprocess.check_output(docker(c)+['image','inspect',ref],stderr=subprocess.DEVNULL,text=True))[0]
   except subprocess.CalledProcessError:missing.append(name);continue
   if info['Architecture']!=item.get('architecture',info['Architecture']):raise RuntimeError('Image architecture not validated: '+name)
   if name not in LOCAL:

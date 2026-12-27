@@ -100,3 +100,30 @@ sudo bash integrations/start-access.sh /absolute/tailscale.env /absolute/caddy.e
 - 核对新入口及客户端后，移除旧业务路由/端口并更新独立接入启动参数。地址切换不是数据迁移，不自动更改存储和备份策略。
 
 当前代码已具备通用跨域交接；隔离 HTTPS/浏览器测试不等于真实域名证书已签发、生产迁移完成或手机 App 已验收。
+
+
+## 独立 SMB 主机名与标准端口
+
+SMB 不能通过 HTTP Host 或 HTTPS 反代按域名分流；DNS 名称本身也不会把 445 转换为其他端口。普通用户实例继续在显式私网 IP 的非特权端口（例如 1445）监听，独立接入层可以将同一私网 IP 的 445 转发到该端口。域名只指向已核验的私网地址，不开放公网。
+
+NAS 仅接收已准备好的地址元数据，不创建 DNS、转发或系统服务：
+
+```json
+{
+  "network_listeners": {
+    "tcp_ipv4": "100.64.1.2",
+    "tcp_ipv6": "fd7a:115c:a1e0::1234",
+    "public_hosts": {"smb": "smb.nas.example.com"},
+    "public_ports": {"smb": 445}
+  },
+  "ports": {"smb": 1445}
+}
+```
+
+`public_hosts` 只接受已登记 TCP 能力的 DNS 名或 IP，不接受协议、路径、凭据或端口。文件页对这个示例显示 `smb://smb.nas.example.com/nas`；仅在 SMB 实际就绪时显示。没有独立主机声明的实例保持既有主机回退；没有 445 接入的实例必须继续显示真实非标准端口。
+
+可选模板位于 `integrations/tcp-forward/forward.socket.example` 与 `forward.service.example`。宿主管理员将其复制为名称相同的 `.socket` / `.service` 单元，替换为经过核验的明确私网 IP 和目标端口，检查现有监听冲突后安装到 `/etc/systemd/system/`。socket 由系统管理器绑定低端口，转发进程使用 `DynamicUser=yes`、空 capability 集合及 `NoNewPrivileges`；不修改 `ip_unprivileged_port_start`，不以 root 运行常驻代理。转发进程最多接受 64 条连接，空闲 60 秒退出，后续连接按需启动。模板不读取 NAS 配置、不挂载数据或凭据、不启动 SMB。
+
+先校验并启动选定 socket，再通过独立临时只读 SMB 夹具验证 DNS、445 上的认证读取及写入拒绝，最后登记 NAS 的公开地址元数据。夹具不得使用生产数据或改变保存的应用选择。socket 与 SMB 生命周期独立：停止 SMB 后仍可存在接入 socket，但不提供文件访问；撤销接入时显式停止对应 socket 和 service。接入配置仍须独立备份。
+
+实现依据：[systemd-socket-proxyd 官方手册](https://freedesktop.org/software/systemd/man/latest/systemd-socket-proxyd.html)。

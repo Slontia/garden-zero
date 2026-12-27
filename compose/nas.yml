@@ -250,13 +250,17 @@ services:
     image: ${IMMICH_ML_IMAGE}
     mem_limit: 3g
     restart: 'no'
+    healthcheck:
+      # Preloaded models can take several minutes to prepare on CPU and slow storage.
+      start_period: 15m
     env_file:
       - path: ${NAS_HOST}/config/machine-learning.env
         required: false
     environment:
       MACHINE_LEARNING_MODEL_REVISION: v2
       MACHINE_LEARNING_WORKERS: '1'
-      MACHINE_LEARNING_MODEL_TTL: '120'
+      MACHINE_LEARNING_MODEL_TTL: '0'
+      MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL: ViT-L-16-SigLIP2-256__webli
       HTTP_PROXY: ${NAS_HTTP_PROXY:-}
       HTTPS_PROXY: ${NAS_HTTPS_PROXY:-}
       NO_PROXY: localhost,127.0.0.1,::1,database,cache,immich-machine-learning

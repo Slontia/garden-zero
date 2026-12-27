@@ -4,7 +4,9 @@ import sys
 sys.dont_write_bytecode = True
 import argparse, json, os, re, secrets, subprocess
 from pathlib import Path
-from nasctl import cfg, DOCKER, lock
+from nas_configuration import cfg
+from nas_runtime import docker
+from nas_operations import lock
 from nas_cloud import save
 
 def prepare(c):
@@ -25,7 +27,7 @@ def prepare(c):
     config.chmod(0o600)
     if not tokenpath.exists() or not (host/'secrets/cloud-bridge-hardened.json').is_file():
         # CLI output contains bootstrap secrets; capture in memory, never print or log it.
-        result = subprocess.run(DOCKER + ['run', '--rm'] + (['--user', '0:0'] if user_mode(c) else []) + ['--network', 'none', '--env-file', '/dev/stdin', '--mount', f'type=bind,source={state},target=/opt/openlist/data',
+        result = subprocess.run(docker(c) + ['run', '--rm'] + (['--user', '0:0'] if user_mode(c) else []) + ['--network', 'none', '--env-file', '/dev/stdin', '--mount', f'type=bind,source={state},target=/opt/openlist/data',
             '--entrypoint', '/opt/openlist/openlist', image, 'admin', 'token'], input='OPENLIST_ADMIN_PASSWORD='+secrets.token_urlsafe(48)+'\n', text=True, capture_output=True, timeout=60)
         match = re.search(r'Admin token:\s*(\S+)', result.stdout)
         if result.returncode or not match: raise RuntimeError('Private gateway bootstrap failed; sensitive output suppressed')
@@ -43,8 +45,9 @@ if __name__ == '__main__':
     from nas_runtime import user_mode
     if not user_mode(cfg()) and os.geteuid() != 0: raise SystemExit('System mode requires root')
     parser=argparse.ArgumentParser();parser.add_argument('--harden',action='store_true');args=parser.parse_args()
-    with lock():
+    c=cfg()
+    with lock(c=c):
         if args.harden:
             from nas_cloud import harden
-            harden(cfg());print('Private gateway hardening completed')
-        else:prepare(cfg())
+            harden(c);print('Private gateway hardening completed')
+        else:prepare(c)

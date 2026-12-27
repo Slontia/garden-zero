@@ -124,7 +124,7 @@ def initialize(c, password):
     database = safe(c['mount'], 'database'); database.mkdir(mode=0o700, parents=True, exist_ok=True)
     c['database_storage'].update(uuid=filesystem(database)['uuid'], inode=database.stat().st_ino)
     (database / 'postgres').mkdir(mode=0o700)
-    from nas_apps import APPS
+    from nas_registry import APPS
     for app in APPS.values():
         if app.get('data_read_only'): continue
         for name in app.get('data_paths', []):

@@ -4,6 +4,7 @@ from nas_paths import is_junction
 sys.dont_write_bytecode = True
 import concurrent.futures, datetime, hashlib, json, os, re, shutil, stat, tempfile, threading, time
 from pathlib import Path
+from nas_locks import BusyError
 from nas_mirror import atomic, digest_file, unsafe, relative
 from nas_backup_control import check
 
@@ -183,7 +184,7 @@ def validate(c, source,*,full=True):
 
 
 def trigger_tree(root,rows):
-    from nas_apps import APPS
+    from nas_registry import APPS
     ignored={path for app in APPS.values() for path in app.get('backup_ignore_changes',[])}
     result={}
     for name,sig in rows.items():
@@ -248,46 +249,11 @@ def online_due(state,job,now,interval=MIN_INTERVAL):
     return now>=max(state.get('next_at',0),finished+delay)
 
 
-def serve():
-    from nasctl import cfg, lock, audit, inventory
-    from nas_cloud import automatic_accounts, start_backup, account_lock, maintain_accounts
-    from nas_recovery import enabled
-    from nas_backup_control import read as control_read, save as control_save, status as control_status
-    orphan_checked=False
-    while True:
-        c=None
-        try:
-            c=cfg()
-            if not orphan_checked:
-                from nas_native_cleanup import cleanup
-                cleanup(c);orphan_checked=True
-            now=time.time();path=Path(c['host'])/'state/cloud-online-auto.json'
-            from nas_native_config import enabled as native_enabled, availability
-            native=native_enabled(c)
-            if native:
-                from nas_native_monitor import maintain
-                maintain(c)  # Space protection also runs when every account is disabled.
-            if availability(c)['available'] and enabled(c):maintain_accounts(c)
-            if availability(c)['available'] and enabled(c) and automatic_accounts(c) and not (Path(c['host'])/'state/deployment-blocked').exists():
-                state=control_read(path,{});job=control_status(c)['operation']
-                if online_due(state,job,now,interval=30 if native else MIN_INTERVAL):
-                    # Probe at most once per interval, including while dependencies are disabled.
-                    control_save(path,{'next_at':now+(30 if native else MIN_INTERVAL)})
-                    with lock(shared=True):
-                        rows={row['service']:row for row in inventory(c)}
-                        ready=all(rows.get(service,{}).get('state')=='running' and rows[service].get('health')=='healthy' for service in ('database','cloud-gateway'))
-                    if ready:
-                        with account_lock(c):start_backup(c,automatic=True)
-        except Exception as error:
-            if c and '互斥维护' not in str(error):
-                try:audit(c,'continuous-backup-error',str(error))
-                except Exception:pass
-        time.sleep(30)
 
 
 def confirmed(c, source):
     """Bound local working generations only after remote verification; never prune cloud history."""
-    from nas_cloud import metadata
+    from nas_cloud_state import metadata
     root=roots(c);source=Path(source)
     if source.parent.resolve()!=root.resolve():return
     path=Path(c['host'])/'state/cloud-local-confirmed.json'

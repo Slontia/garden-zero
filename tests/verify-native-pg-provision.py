@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Opt-in role/HBA adapter proof on ONE new disposable PG container and RAM bind."""
+"""Legacy manual root fixture; prefer tests/integration/postgres.py for isolated CI.
+
+This legacy entry reads installed version configuration and is NOT in the safe suite.
+"""
 import sys
 sys.dont_write_bytecode=True
 from instance_paths import host_path, source_path
@@ -18,7 +21,7 @@ try:
  assert output(['findmnt','-n','-o','FSTYPE','--mountpoint',str(base)])=='tmpfs'
  host=base/'host';storage=base/'storage';data=storage/'postgres';data.mkdir(parents=True,mode=0o700);os.chown(data,999,999)
  for directory in ('state','secrets','config','logs'):(host/directory).mkdir(mode=0o700,parents=True)
- c={'project':project,'host':str(host),'mount':str(storage)}
+ c={'project':project,'host':str(host),'mount':str(storage),'image':str(base/'fixture.img')}
  image=json.loads((host_path() / 'config/versions.json').read_text())['POSTGRES_IMAGE']['image']
  subprocess.run(D+['network','create','--label','nas.purpose='+label,network],check=True,stdout=subprocess.DEVNULL);net=True
  subprocess.run(D+['run','-d','--name',name,'--label','nas.purpose='+label,'--network',network,'--read-only','--user','999:999','--cap-drop=ALL','--security-opt=no-new-privileges:true','--memory','256m','--memory-swap','256m','--cpus','0.25','--shm-size','32m','--tmpfs','/tmp:rw,size=16m','--tmpfs','/var/run/postgresql:rw,size=8m,uid=999,gid=999','--mount',f'type=bind,source={data},target=/var/lib/postgresql/data','-e','POSTGRES_PASSWORD=public-provision-fixture-only','--entrypoint','/usr/local/bin/docker-entrypoint.sh',image,'postgres','-c','shared_buffers=16MB','-c','max_wal_size=64MB','-c','min_wal_size=32MB'],check=True,stdout=subprocess.DEVNULL);created=True
@@ -28,10 +31,10 @@ try:
   time.sleep(.5)
  else:raise RuntimeError('Fixture database startup timed out')
  row=json.loads(output(D+['inspect',name]))[0];started=row['State']['StartedAt'];connection=row['NetworkSettings']['Networks'][network]
- info={'system':sql('SELECT system_identifier FROM pg_control_system()'),'version':sql('SHOW server_version_num'),'segment_size':int(sql("SELECT pg_size_bytes(current_setting('wal_segment_size'))")),'host':connection['IPAddress'],'gateway':connection['Gateway'],'image':row['Image'],'container':name}
+ info={'data':sql('SHOW data_directory'),'hba':sql('SHOW hba_file'),'wal_keep_bytes':int(sql("SELECT pg_size_bytes(current_setting('wal_keep_size'))")),'system':sql('SELECT system_identifier FROM pg_control_system()'),'version':sql('SHOW server_version_num'),'segment_size':int(sql("SELECT pg_size_bytes(current_setting('wal_segment_size'))")),'host':connection['IPAddress'],'gateway':connection['Gateway'],'image':row['Image'],'container':name}
  sql("CREATE ROLE fixture_writer LOGIN NOSUPERUSER; CREATE TABLE fixture_data(id int); INSERT INTO fixture_data VALUES(1);")
  with patch.object(pg,'details',return_value=info):
-  assert pg.prepare(c)['state']=='preparation_required';assert pg.prepare(c,apply=True)['state']=='ready';assert pg.prepare(c,apply=True)['state']=='ready'
+  assert pg.prepare(c)['state']=='preparation_required';info['wal_keep_bytes']=256*1024**2;sql("ALTER SYSTEM SET wal_keep_size='256MB'");sql('SELECT pg_reload_conf()');time.sleep(.2);assert pg.prepare(c,apply=True)['state']=='ready';assert pg.prepare(c,apply=True)['state']=='ready'
   client=pg.Client(c);assert client.identity()['system']==info['system']
   role=project+'_backup';assert sql("SELECT rolsuper::int||':'||rolcreaterole::int||':'||rolcreatedb::int||':'||rolreplication::int FROM pg_roles WHERE rolname='"+role+"'")=='0:0:0:1'
   # Correct credentials from an unregistered sibling IP must not fall through

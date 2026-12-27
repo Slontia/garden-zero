@@ -6,7 +6,7 @@ ALGORITHMS={'ssh-ed25519','ssh-rsa','ecdsa-sha2-nistp256','ecdsa-sha2-nistp384',
 LIMIT=256*1024
 
 def capability():
- from nas_apps import APPS
+ from nas_registry import APPS
  return next((key,app['git_ssh']) for key,app in APPS.items() if app.get('git_ssh'))
 
 def parse(value,validate=False):
@@ -55,7 +55,8 @@ def save(path,text):
  finally:Path(name).unlink(missing_ok=True)
 
 def runtime(c,text):
- from nasctl import inventory,DOCKER
+ from nas_commands import inventory
+ from nas_runtime import docker
  _,spec=capability();row=next((r for r in inventory(c) if r['service']==spec['service'] and r['state']=='running'),None)
  if row is None:return False
  # sshd reads this file for each NEW authentication. Existing sessions survive.
@@ -70,14 +71,15 @@ try:
  os.replace(p,'/run/authorized_keys')
 finally:Path(p).unlink(missing_ok=True)
 """
- result=subprocess.run(DOCKER+['exec','-i','--user','0',row['name'],'/usr/local/bin/python','-c',code,hashlib.sha256(text.encode()).hexdigest()],input=text,text=True,capture_output=True,timeout=15)
+ result=subprocess.run(docker(c)+['exec','-i','--user','0',row['name'],'/usr/local/bin/python','-c',code,hashlib.sha256(text.encode()).hexdigest()],input=text,text=True,capture_output=True,timeout=15)
  if result.returncode:raise RuntimeError('无法使 Git 公钥配置生效')
  return True
 
 def change(c,operation,value):
- from nasctl import application_lock,audit
+ from nas_operations import application_lock
+ from nas_state import audit
  app,_=capability()
- with application_lock(app,{'action':operation}):
+ with application_lock(app,{'action':operation}, c=c):
   path,original=read(c);lines=original.splitlines();target=None
   if operation=='git-key-add':
    target=parse(value,validate=True)

@@ -6,7 +6,9 @@ from nas_backup_control import ACTIVE,check,run,save
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 def prepare(c,stage):
-    from nasctl import DOCKER,inventory,volume,verify_mount
+    from nas_runtime import docker
+    from nas_commands import inventory
+    from nas_volume import volume,verify_mount
     from nas_database import application_databases,primary_database
     from nas_backup_config import archive_config
     from nas_continuous import inventory as data_inventory
@@ -17,7 +19,7 @@ def prepare(c,stage):
     # Fail closed on outside-root links/special files; scan only, never copy data.
     data_inventory(c['data']);check()
     container=c['project']+'-database-1'
-    result=run(DOCKER+['exec',container,'psql','-U','postgres','-d','postgres','-Atc','SELECT COALESCE(SUM(pg_database_size(oid)),0) FROM pg_database WHERE NOT datistemplate'],capture_output=True,text=True,check=True)
+    result=run(docker(c)+['exec',container,'psql','-U','postgres','-d','postgres','-Atc','SELECT COALESCE(SUM(pg_database_size(oid)),0) FROM pg_database WHERE NOT datistemplate'],capture_output=True,text=True,check=True)
     estimated=int(result.stdout.strip())*2+64*1024**2
     critical=c.get('critical_image_outer_free',c.get('critical_outer_free',0))
     if shutil.disk_usage(stage).free<critical+estimated:raise RuntimeError('在线导出空间不足，保留既有备份')
@@ -31,11 +33,11 @@ def prepare(c,stage):
         filename='database.dump' if database==primary_database() else database+'.dump'
         started=now()
         with (stage/filename).open('wb') as output:
-            run(DOCKER+['exec',container,'pg_dump','-U','postgres','-d',database,'-Fc'],stdout=output,check=True)
+            run(docker(c)+['exec',container,'pg_dump','-U','postgres','-d',database,'-Fc'],stdout=output,check=True)
         if not (stage/filename).stat().st_size:raise RuntimeError('数据库导出为空，拒绝标记成功')
         manifest['databases'][database]={'dump':filename,'started':started,'finished':now()}
     with (stage/'database-roles.sql').open('wb') as output:
-        run(DOCKER+['exec',container,'pg_dumpall','-U','postgres','--roles-only','--no-role-passwords'],stdout=output,check=True)
+        run(docker(c)+['exec',container,'pg_dumpall','-U','postgres','--roles-only','--no-role-passwords'],stdout=output,check=True)
     archive_config(c,stage/'configuration.tar');check()
     from nas_mirror import digest_file
     for path in stage.iterdir():manifest['files'][path.name]=digest_file(path)

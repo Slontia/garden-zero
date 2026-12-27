@@ -8,7 +8,7 @@ class Accounts:
   self.c,self.app,self.spec=c,app,spec;self.host=Path(c['host']);self.owner=json.loads((self.host/'state/sso-accounts.json').read_text())
  def ready(self):
   if not self.c.get('sso',{}).get('enabled'):raise RuntimeError('请先配置统一登录')
-  from nasctl import inventory
+  from nas_commands import inventory
   inv={r['service']:r for r in inventory(self.c)}
   required=[self.spec['service'],self.spec['identity_service']]
   if any(inv.get(s,{}).get('state')!='running' or inv.get(s,{}).get('health')!='healthy' for s in required):raise RuntimeError('应用或统一认证尚未就绪；不会自动开启已关闭的服务')
@@ -46,10 +46,10 @@ class Accounts:
    credential=json.loads(secretpath.read_text())
   return self.request(path,data,method,{'x-api-key':credential['secret']})
  def identity(self,operation,**values):
-  from nasctl import DOCKER
+  from nas_runtime import docker
   payload={'operation':operation,'provider':self.spec['provider'],'tag':self.app,'owner_sub':self.c['sso']['owner_sub'],**values}
   source=(self.host/'installed/account-identity.py').read_text()
-  result=subprocess.run(DOCKER+['exec','-i',self.identity_container,'ak','shell'],input='INPUT='+repr(payload)+'\n'+source,text=True,capture_output=True,timeout=45)
+  result=subprocess.run(docker(self.c)+['exec','-i',self.identity_container,'ak','shell'],input='INPUT='+repr(payload)+'\n'+source,text=True,capture_output=True,timeout=45)
   lines=[line.split('GARDEN_ACCOUNT_RESULT=',1)[1] for line in result.stdout.splitlines() if line.startswith('GARDEN_ACCOUNT_RESULT=')]
   if result.returncode or len(lines)!=1:
    import os,tempfile

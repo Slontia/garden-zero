@@ -8,7 +8,7 @@ from pathlib import Path
 from nas_stream import Missing,IntegrityError,path
 from nas_backup_control import check,run,ACTIVE
 
-from nas_runtime import DOCKER
+from nas_runtime import docker
 ROOT='native-v1'
 
 def retry_wait(seconds):
@@ -37,7 +37,7 @@ class RcloneStore:
   image=json.loads((Path(self.c['host'])/'config/versions.json').read_text())['CLOUD_BACKUP_IMAGE']['image']
   config=Path(self.c['host'])/'secrets/cloud-rclone.conf'
   if config.is_symlink() or not config.is_file():raise RuntimeError('Missing or linked cloud credentials')
-  cmd=DOCKER+['run','-d','--name',self.worker,'--label','nas.purpose=native-cloud-backup','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges:true','--network',self.c['project']+'_default','--memory','256m','--memory-swap','256m','--cpus','0.5','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=32m','--mount',f'type=bind,source={config},target=/credentials/rclone.conf,readonly','-e','RCLONE_CONFIG=/credentials/rclone.conf','-e','HOME=/tmp']
+  cmd=docker(self.c)+['run','-d','--name',self.worker,'--label','nas.purpose=native-cloud-backup','--read-only','--cap-drop=ALL','--security-opt=no-new-privileges:true','--network',self.c['project']+'_default','--memory','256m','--memory-swap','256m','--cpus','0.5','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=32m','--mount',f'type=bind,source={config},target=/credentials/rclone.conf,readonly','-e','RCLONE_CONFIG=/credentials/rclone.conf','-e','HOME=/tmp']
   from nas_native_cleanup import instance
   control=ACTIVE.get();labels={'nas.instance':instance(self.c),'nas.owner.pid':str(os.getpid()),'nas.owner.start':Path('/proc/self/stat').read_text().split()[21]}
   if control:labels['nas.backup.task']=control.row['id']
@@ -48,22 +48,22 @@ class RcloneStore:
   except BaseException:
    # Cancellation can arrive after Docker created the worker but before run()
    # returns. Inspect only our unpredictable name; never clean other tasks.
-   result=subprocess.run(DOCKER+['inspect','--format','{{index .Config.Labels "nas.purpose"}}',self.worker],capture_output=True,text=True,timeout=15)
+   result=subprocess.run(docker(self.c)+['inspect','--format','{{index .Config.Labels "nas.purpose"}}',self.worker],capture_output=True,text=True,timeout=15)
    if result.returncode==0:
     if result.stdout.strip()!='native-cloud-backup':raise RuntimeError('Interrupted worker ownership mismatch')
-    subprocess.run(DOCKER+['rm','-f',self.worker],capture_output=True,timeout=30,check=True)
+    subprocess.run(docker(self.c)+['rm','-f',self.worker],capture_output=True,timeout=30,check=True)
    raise
   self.active=True;return self
  def __exit__(self,*error):
   if self.active:
    # Private unique worker name plus ownership label, never a business container.
-   label=subprocess.check_output(DOCKER+['inspect','--format','{{index .Config.Labels "nas.purpose"}}',self.worker],text=True).strip()
+   label=subprocess.check_output(docker(self.c)+['inspect','--format','{{index .Config.Labels "nas.purpose"}}',self.worker],text=True).strip()
    if label!='native-cloud-backup':raise RuntimeError('Backup worker ownership changed')
-   subprocess.run(DOCKER+['rm','-f',self.worker],capture_output=True,timeout=30,check=True);self.active=False
+   subprocess.run(docker(self.c)+['rm','-f',self.worker],capture_output=True,timeout=30,check=True);self.active=False
  def command(self,args,*,data=None,limit=65536,missing=False):
   if not self.active:raise RuntimeError('Object transport is not active')
   check()
-  cmd=DOCKER+['exec']+(['-i'] if data is not None else [])+[self.worker,'rclone','--config','/credentials/rclone.conf','--use-json-log','--stats','1s','--stats-log-level','NOTICE','--bwlimit',self.bandwidth,'--transfers','1','--checkers','1','--retries','1','--low-level-retries','1','--contimeout','10s','--timeout','180s',*args]
+  cmd=docker(self.c)+['exec']+(['-i'] if data is not None else [])+[self.worker,'rclone','--config','/credentials/rclone.conf','--use-json-log','--stats','1s','--stats-log-level','NOTICE','--bwlimit',self.bandwidth,'--transfers','1','--checkers','1','--retries','1','--low-level-retries','1','--contimeout','10s','--timeout','180s',*args]
   # cat is constrained at the producer with --head; normal outputs are small.
   for attempt in range(3):
    check()
@@ -79,7 +79,7 @@ class RcloneStore:
     return result.stdout
    if missing and result.returncode in (3,4):raise Missing('Cloud object absent')
    retry=result.returncode==5 and attempt<2
-   from nas_cloud import event
+   from nas_cloud_state import event
    diagnostic=result.stderr.decode(errors='replace') if isinstance(result.stderr,bytes) else str(result.stderr)
    diagnostic=re.sub(r'https?://[^\s"<>]+','[url]',diagnostic,flags=re.I)
    try:event(self.c,'native-transport-failed',self.ident,transport_operation=args[0],exit_code=result.returncode,attempt=attempt+1,will_retry=retry,diagnostic=diagnostic[-2000:])

@@ -14,6 +14,9 @@ class Tests(unittest.TestCase):
   for name in ['data','backups','state']:(self.h/name).mkdir()
   self.c={'host':str(self.h),'data':str(self.h/'data'),'backup_root':str(self.h/'backups')}
   self.root=live.roots(self.c)
+  from types import SimpleNamespace
+  capacity=patch.object(live.shutil,'disk_usage',return_value=SimpleNamespace(free=32*1024**3))
+  capacity.start();self.addCleanup(capacity.stop)
  def builder(self,stamp):
   stage=self.root/('.incomplete-'+stamp);stage.mkdir();return live.Builder(self.c,stage)
  def commit(self,b,stamp):
@@ -147,7 +150,7 @@ class Tests(unittest.TestCase):
   self.assertTrue((b.data/'a').is_dir());self.assertTrue((b.data/'empty').is_dir());self.assertEqual(b.entries,{})
 
  def test_retention_only_removes_confirmed_unpinned_old_working_generations(self):
-  import nas_cloud
+  import nas_cloud_state as nas_cloud
   paths=[]
   for i in range(1,4):
    stamp='20261126-00000'+str(i);(self.h/'data/a').write_text(str(i));paths.append(self.commit(self.builder(stamp),stamp))
@@ -157,7 +160,7 @@ class Tests(unittest.TestCase):
   with patch.object(nas_cloud,'metadata',return_value={'accounts':[]}):live.confirmed(self.c,paths[-1])
   self.assertFalse(paths[0].exists());self.assertTrue(paths[1].exists());self.assertTrue(paths[2].exists())
  def test_unconfirmed_and_incomplete_local_copies_are_not_collected(self):
-  import nas_cloud
+  import nas_cloud_state as nas_cloud
   paths=[]
   for i in range(1,4):
    stamp='20261126-00000'+str(i);paths.append(self.commit(self.builder(stamp),stamp))
@@ -175,7 +178,7 @@ class LifecycleTests(unittest.TestCase):
   for name in ['README.md','deploy.sh','start.sh','stop.sh','start.ps1','stop.ps1','.env.example','.gitignore','.gitattributes']:(self.h/'nas'/name).write_text('fixture')
   for name in ['config.xml','cert.pem','key.pem','https-cert.pem','https-key.pem']:(self.h/'system/state/syncthing'/name).write_text('fixture')
   (self.h/'data/photo').write_text('photo')
-  import nasctl as n,nas_database as db
+  import nas_cold_backup as n,nas_database as db
   self.n=n;self.rows={'database':{'service':'database','state':'running','exit_code':0},'immich-server':{'service':'immich-server','state':'running','exit_code':0}}
   self.stack=contextlib.ExitStack();self.addCleanup(self.stack.close)
   def mock(obj,key,**kw):return self.stack.enter_context(patch.object(obj,key,**kw))

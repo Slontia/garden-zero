@@ -56,7 +56,7 @@ def command(c, operation):
                        '--memory-swap', '256m' if operation=='configuration' else '128m',
                        '--cpus', '0.2' if operation=='configuration' else '0.5']
     if operation == 'configuration':
-        from nas_backup_config import PROJECT_FILES, SOURCE_DIRS
+        from nas_config_sources import PROJECT_FILES, SOURCE_DIRS
         mounts=[(Path(c['host'])/name,'/runtime/'+name) for name in ('config','secrets','state')]
         mounts += [(Path(c['root'])/name,'/source/'+name) for name in SOURCE_DIRS if (Path(c['root'])/name).is_dir()]
         # Execute the caller's implementation (installed or source), while

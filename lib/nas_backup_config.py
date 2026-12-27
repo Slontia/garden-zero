@@ -2,8 +2,7 @@
 import tarfile,tempfile
 from pathlib import Path
 from nas_backup_control import check
-SOURCE_DIRS=('bin','lib','tools','tests','web','services','identity','privileged','templates','compose','host','docs','integrations')
-PROJECT_FILES=('.env.example','README.md','LICENSE','.gitignore','.gitattributes','.editorconfig','CONTRIBUTING.md','AGENTS.md','SECURITY.md','THIRD_PARTY_NOTICES.md')
+from nas_config_sources import SOURCE_DIRS,PROJECT_FILES
 
 def archive_config(c,destination):
  from nas_runtime import user_mode
@@ -24,7 +23,7 @@ def _archive_config(c,destination):
    return original_add(*args,**kwargs)
   tar.add=checked_add
   tar.add(Path(c['host'])/'config',arcname='system/config');tar.add(Path(c['host'])/'secrets',arcname='system/secrets',filter=lambda m:None if m.name.endswith('/hdd-mirror-key') else m)
-  from nas_apps import APPS
+  from nas_registry import APPS
   from nas_mirror import relative
   for resource in dict.fromkeys(path for app in APPS.values() for path in app.get('backup_state_paths',[])):
    check();resource=relative(resource);p=Path(c['host'])/resource
@@ -46,3 +45,19 @@ def _archive_config(c,destination):
      with sqlite3.connect('file:'+str(database_path)+'?mode=ro',uri=True) as source_db,sqlite3.connect(destination) as target_db:
       source_db.backup(target_db,pages=256,progress=lambda *args:check())
      tar.add(destination,arcname='system/'+resource)
+
+
+def content_fingerprint(path):
+ """Compare registered recovery resources using their declared observation fields."""
+ from nas_registry import APPS
+ from nas_config_content import fingerprint
+ observations={}
+ for app in APPS.values():
+  for resource,rules in app.get('backup_observations',{}).items():
+   if resource not in app.get('backup_state_paths',[]):
+    raise ValueError('Observation rules require a registered backup state resource')
+   key='system/'+resource
+   if key in observations and observations[key]!=rules:
+    raise ValueError('Conflicting resource observation declarations')
+   observations[key]=rules
+ return fingerprint(path,observations=observations)

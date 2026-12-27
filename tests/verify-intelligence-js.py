@@ -7,7 +7,7 @@ from js_runner import run_node
 script=r'''
 const vm=require('vm'),assert=require('assert'),fs=require('fs'),source=JSON.parse(fs.readFileSync(0,'utf8'));
 function node(tag,text=''){return {tag,textContent:text,children:[],value:'',setAttribute(){},append(...v){this.children.push(...v)},insertBefore(v){this.children.push(v)},replaceChildren(...v){this.children=v}}}
-const ctx={node,detailSection:()=>({section:node('section'),content:node('div')}),spinner:()=>node('spinner'),appViews:{},appOperation:()=>null,window:{viewStatus:{apps:{immich:{running:true}}}},document:{hidden:false},setInterval(){},confirm:()=>false,request:async()=>{throw Error('unexpected mutation')}};
+const ctx={setFeedback(el,text,kind){el.setAttribute("data-feedback",kind);el.textContent=text},node,detailRows(root,rows){root.replaceChildren(...rows.map(([label,value])=>node('div',label+' '+value)))},detailSection:()=>({section:node('section'),content:node('div')}),spinner:()=>node('spinner'),appViews:{},appOperation:()=>null,window:{viewStatus:{apps:{immich:{running:true}}}},document:{hidden:false},setInterval(){},confirm:()=>false,request:async()=>{throw Error('unexpected mutation')}};
 vm.createContext(ctx);vm.runInContext(source,ctx);const run=s=>vm.runInContext(s,ctx);
 (async()=>{
 run("attachIntelligence(node('body'),{id:'git'});attachIntelligence(node('body'),{id:'immich',intelligence:{}});const view=intelligenceViews.get('immich')");assert.equal(run('intelligenceViews.size'),1);assert(run('view.apply.disabled'));

@@ -17,16 +17,11 @@ from nas_native_config import ENGINE,enabled
 
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-def password(c):
- p=Path(c['host'])/'secrets/backup-password'
- if p.is_symlink():raise IntegrityError('Linked recovery password refused')
- value=p.read_bytes().strip()
- if len(value)<32:raise IntegrityError('Native backup requires the existing strong recovery password')
- return value
+from nas_recovery_secret import password
 
 class Manager:
  def __init__(self,c,*,capacity_check=True):
-  from nasctl import volume
+  from nas_volume import volume
   from nas_storage import verify
   from nas_runtime import user_mode
   snapshots_type,budget_type=Snapshots,Budget
@@ -50,7 +45,7 @@ class Manager:
   self.budget.prepare();prepare(self.c,apply=True)
   return {'engine':ENGINE,'state':'prepared','filesystem':self.c['data_storage']['uuid']}
  def repo(self,account,store):
-  from nas_cloud import update_account
+  from nas_cloud_state import update_account
   registration=account.get('native_repository')
   if not registration:
    if not store.empty():raise IntegrityError('Native cloud namespace already exists with unknown ownership')
@@ -117,6 +112,11 @@ class Manager:
   from nas_pg_backup import Client
   from nas_pg_stream import lsn,Gap
   ident=account['id'];local=self.state.snapshot()['accounts'].get(ident,{});client=Client(self.c);identity=client.identity();pending=local.get('database_pending')
+  if pending and any(pending.get('identity',{}).get(key)!=identity.get(key) for key in ('system','timeline','image')):
+   # A migrated cluster must not recover/publish an old pending WAL/base as
+   # its current success. Keep remote history; discard only local resume intent.
+   journal.finish(pending['id']);self.state.account(ident,database_pending=None,database_force_base=True)
+   pending=None;local={**local,'database_force_base':True}
   if pending:
    manifest=repo.recover('database',pending['id'],journal,producer=pending['identity'],parent=pending['parent'],minimum=local.get('database_sequence',0),check=self.guard)
    if manifest:
@@ -169,7 +169,8 @@ class Manager:
   with tempfile.TemporaryDirectory(prefix='native-config-') as directory:
    archive=Path(directory)/'configuration.tar';archive_config(self.c,archive)
    if archive.stat().st_size>64*1024**2:raise BudgetExceeded('Configuration archive exceeds its explicit buffer budget')
-   point=secrets.token_hex(16);identity={'kind':'configuration','fingerprint':signature,'captured_at':now()}
+   from nas_backup_config import content_fingerprint
+   point=secrets.token_hex(16);identity={'kind':'configuration','fingerprint':signature,'captured_at':now(),'content':content_fingerprint(archive)}
    from nas_runtime import user_mode
    if user_mode(self.c):identity.update(content_ownership='container-uid-gid',posix_namespace=self.c['execution']['namespace'])
    self.state.account(ident,configuration_pending={'id':point,'identity':identity})
@@ -177,7 +178,7 @@ class Manager:
   self.state.account(ident,configuration_pending=None,configuration_sequence=manifest['sequence'],configuration_signature=signature,configuration_checked_at=time.time(),configuration_success=now());return manifest
  def collect(self):
   state=self.state.snapshot();referenced={state['latest']['id']} if state.get('latest') else set()
-  from nas_cloud import metadata
+  from nas_cloud_state import metadata
   active={a['id'] for a in metadata(self.c)['accounts']}
   for ident,account in state['accounts'].items():
    if ident not in active:continue  # Keep recovery cursors, release deleted-target clones.
@@ -190,10 +191,12 @@ class Manager:
    if self.snapshots.path(ident).exists():self.snapshots.discard(ident,point['snapshot_uuid'])
    self.state.update(lambda s,i=ident:s['checkpoints'].pop(i,None))
  def backup(self,account):
-  from nas_cloud import update_account,event
+  from nas_cloud_state import update_account,event
   self.guard();self.reconcile_creations();ident=account['id'];previous=account.get('backup',{});record={**previous,'state':'running','error':None,'finished':None,'engine':ENGINE,'phase':'uploading','started':now(),'last_success':previous.get('last_success'),'consistency':'eventual'}
   update_account(self.c,ident,backup=record)
   try:
+   from nas_pg_backup import Client
+   Client(self.c).identity()  # Fail before transferring files if the cluster handoff is incomplete.
    with RcloneStore(self.c,account) as store:
     from nas_backup_progress import Progress
     store.progress=Progress(self.c,ident)

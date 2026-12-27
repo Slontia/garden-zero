@@ -3,7 +3,7 @@ import contextlib,fcntl,json,os,re,tempfile,uuid
 from pathlib import Path
 
 def spec(app):
- from nas_apps import APPS
+ from nas_registry import APPS
  value=APPS.get(app,{}).get('accounts')
  if not value:raise RuntimeError('此应用不支持账号管理')
  return value
@@ -40,8 +40,8 @@ def identifier(value):
 @contextlib.contextmanager
 def account_lock(c,app):
  # The account state is one atomic document, so serialize its read/modify/write.
- from nasctl import application_lock
- with application_lock(app,{'action':'app-account'},shared=True):
+ from nas_operations import application_lock
+ with application_lock(app,{'action':'app-account'},shared=True, c=c):
   p=path(c,app).with_suffix('.lock');p.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
   with p.open('a') as stream:
    try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -49,7 +49,7 @@ def account_lock(c,app):
    yield
 
 def action(c,data):
- from nasctl import audit
+ from nas_state import audit
  app=data.get('app');operation=data.get('operation');spec(app)
  if operation not in ('list','create','retry','delete','restore','enter','entry-target'):raise RuntimeError('无效账号操作')
  if operation=='list':
@@ -58,7 +58,7 @@ def action(c,data):
  with account_lock(c,app):
   client=adapter(c,app);client.ready();state=read(c,app)
   if operation!='list':
-   from nasctl import volume,verify_mount
+   from nas_volume import volume,verify_mount
    volume(c);verify_mount(c)
   key=identifier(data.get('request_id') if operation=='create' else data.get('id'))
   if operation=='create':

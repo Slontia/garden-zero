@@ -45,7 +45,7 @@
 
 `native-backup.py inspect --account <ID>` 查询各资源 head；`export-stream --account <ID> --commit <ID> --stdout` 将通过认证的单个流输出到管道，拒绝输出到终端。恢复时先检查 manifest 的 resource / producer / parent：文件增量必须按父链从基线依次 `btrfs receive` 到**隔离的新目标文件系统**；配置是 tar，数据库基线是 PostgreSQL tar，WAL 使用偏移帧，不能混用。输出最后的整体哈希验证失败时，目标仍属于未发布的恢复暂存区，禁止用于生产。单流导出是低层入口。`plan-restore --account <ID> --commit <ID> --resource data|database|configuration` 可验证并列出父链，默认最多 10,000 个提交；检查序号连续性、资源类型、Btrfs 父 UUID 或数据库 WAL 边界。`restore-files --account <ID> --commit <ID> --target <挂载点>` 自动接收文件父链，只接受空的、可写的独立 Btrfs 文件系统根挂载点，拒绝生产源文件系统、符号链接及非空目标。逐点验证 Received UUID、只读状态和内容哈希后，才在结果目录写 READY.json 并原子发布 recovered-* 目录；失败仅保留 .restore-* 未发布暂存区，不自动覆盖生产数据。数据库的完整恢复编排及异机验收仍待补齐。
 
-数据库不创建持久复制槽，不改变 WAL 长期保留量。云盘断网较久导致所需 WAL 被回收时会重建基线，不能承诺任意断网时长都只传增量。PG14 恢复到某个提交的 flush LSN 时，只提供该提交之前的 WAL，在隔离实例中重放到所提供有效记录末尾；不能直接把 flush 的记录结束位置当作 `recovery_target_lsn` 的记录开始位置。
+数据库不创建持久复制槽。显式准备使用 `native_backup.postgres_wal_keep_mb` 声明有限的 WAL 最低保留量（默认 256 MiB，可配置 64–1024 MiB），先验证内置盘安全余量，再通过 PostgreSQL reload 生效，不自动降低已有更高保留设置。这个值是最低保留量而非磁盘占用硬上限，普通 WAL、检查点等仍可能占用更多空间，继续受运行盘容量保护。云盘断网较久导致所需 WAL 被回收时会重建基线，不能承诺任意断网时长都只传增量。恢复时只提供该提交之前已捕获的 WAL，在隔离实例中重放到所提供有效记录末尾；不能直接把 flush 的记录结束位置当作 `recovery_target_lsn` 的记录开始位置。
 
 ## 已获得的验证证据（2026-11-28）
 
@@ -66,7 +66,7 @@
 
 ## 数据库恢复与部署预检
 
-`native-backup.py preflight` 是只读预检：检查真实 Btrfs 卷身份、所需宿主工具与 Python 模块、cgroup v2 CPU/内存/I/O 控制器、受管数据库、受支持的 PostgreSQL 14 版本和两个存储位置的安全余量，不安装或启动服务。
+`native-backup.py preflight` 是只读预检：检查真实 Btrfs 卷身份、所需宿主工具与 Python 模块、cgroup v2 CPU/内存/I/O 控制器、受管数据库、经验证的 PostgreSQL 14 或 18 版本和两个存储位置的安全余量，不安装或启动服务。
 
 `prepare-database --account <ID> --commit <ID> --target <空目录>` 流式解密并安全提取物理基线，拒绝 TAR 的越界路径、链接及特殊文件；必须匹配捕获时的精确 PostgreSQL 镜像，并运行官方 `pg_verifybackup`。随后按连续 LSN 写入已验证的 WAL 帧，清除源端复制连接和恢复目标配置，只准备独立的 `prepared-postgres-*` 目录与 RECOVERY.json。它不启动或替换生产数据库，`state=prepared` 不等于恢复成功；仍需用隔离网络启动匹配镜像，验证实际 WAL 重放位置与数据库内容。目标必须显式指定且为空，不能位于生产数据卷、运行目录或数据库挂载点内，也不能与可识别的生产存储共用文件系统。恢复载荷本身需要足够的独立目标空间，正常备份不保留这一份载荷。
 
@@ -103,3 +103,15 @@ Btrfs/数据库流在结束前不预扫计算总大小，未知时显示“统�
 读取到 EOF 不代表 Btrfs 或数据库导出成功。流上传器必须先检查生产者成功退出，再上传和确认不足一个分片的尾段；否则掉盘造成的截断尾段会污染续传记录。完整分片仍可流水上传、回读并确认；只有生产者成功且所有分片通过验证后才能发布恢复点。
 
 遇到历史任务的尾段不一致，禁止跳过哈希校验或删除整个云端仓库。运维须保留断点记录、核对原检查点身份，重新生成并验证所有已确认的完整分片及短尾段的前缀；确认属于未提交任务的截断尾段后，仅撤销该尾段的本地确认记录，再通过正常上传、回读和提交流程续传。已提交历史保持不变。
+
+## 数据库迁移后的备份接续
+
+数据库升级或逻辑迁移后，先核对当前受管理容器、数据挂载和 PostgreSQL system identifier。`preflight` 会检查现有备份登记是否仍绑定旧实例；数据库健康不等于备份已接续。
+
+确认为同一 NAS 的已授权迁移后，先按任务 ID 合作式结束活动备份，再用 `native-backup.py rebind-database --from-system <旧身份> --to-system <新身份>` 只读复核；追加 `--apply` 才在生命周期独占锁内执行。命令保留旧登记，重新配置受限备份角色及 HBA、reload 配置并验证复制连接，不重启数据库，不清理云端历史。失败保持 preparing，可通过普通 prepare 重试，禁止将修改编号当作备份成功。
+
+worker 在传输文件前验证数据库备份连接。新实例不能复用旧身份、时间线或镜像的待提交基线/WAL；只丢弃该本地续传意图，保留云端提交，建立 parent 为空的新物理基线。验收必须确认新基线、后续 WAL 和配置均已提交并回读校验，核对云端 manifest 的 system/image 与当前实例一致。配置完成只代表 prepared，不能提前宣称云端备份完成或完整恢复已验证。
+
+数据库备份登记及显式迁移历史通过基础服务的资源声明纳入配置归档；恢复核验须检查该登记对应当前云端数据库基线，不能用旧登记覆盖新实例身份。
+
+`pg_basebackup -X fetch` 需要在导出完成时取回起点以来的 WAL。云端背压可能使一次基线持续跨越多个检查点；`wal_keep_size=0` 会导致低写入量场景也回收所需段。准备流程配置有限保留量，worker 在上传文件前检查该设置；保留量仍不足时拒绝发布截断基线并报告 WAL 回收原因，不关闭完整性校验、不建立无限保留槽。依据 [PostgreSQL pg_basebackup](https://www.postgresql.org/docs/18/app-pgbasebackup.html) 和 [WAL 保留配置](https://www.postgresql.org/docs/18/runtime-config-replication.html)。

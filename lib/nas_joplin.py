@@ -51,6 +51,8 @@ def prepare(c):
  return json.loads((host/'state/joplin-account.json').read_text())
 
 if __name__=='__main__':
- from nasctl import cfg,lock
- with lock():prepare(cfg())
+ from nas_configuration import cfg
+ from nas_operations import lock
+ c=cfg()
+ with lock(c=c):prepare(c)
  print('Joplin accounts initialized; credentials stored locally, not printed')
